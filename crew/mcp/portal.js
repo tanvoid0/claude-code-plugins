@@ -10,7 +10,8 @@
 // `node portal.js --selftest` checks project resolution without Portal.
 
 const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
+const { homedir } = require('node:os');
 const { join } = require('node:path');
 
 const BASE = process.env.PORTAL_URL || 'http://127.0.0.1:18420';
@@ -631,6 +632,26 @@ const tools = [
       },
     },
   },
+  {
+    name: 'logs',
+    description:
+      'Portal Desktop\'s own app log, for debugging the app itself: backend lines, frontend console errors and error toasts, failed commands and panics. Searches the log files, so it works when the app is hung, crashed or closed, and never starts it. build "release" (default, the installed app) or "dev" (pnpm tauri:dev). Newest matches last.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        build: { type: 'string', enum: ['release', 'dev'] },
+        instance: { type: 'integer', description: 'Dev instance number from scripts/dev-instance.mjs, when above 1.' },
+        search: { type: 'string', description: 'Case-insensitive text to find in the message or context.' },
+        regex: { type: 'boolean', description: 'Treat search as a regular expression.' },
+        level: { type: 'string', enum: ['debug', 'info', 'warn', 'error'], description: 'This level and worse.' },
+        source: { type: 'string', enum: ['backend', 'frontend'] },
+        context: { type: 'string', description: 'Exact context, e.g. panic, rpc, ipc, console, uncaught, daemon.' },
+        since: { type: 'string', description: 'A duration back from now (30s, 15m, 2h, 1d) or an ISO date-time.' },
+        last_run: { type: 'boolean', description: 'Only the most recent launch of the app.' },
+        limit: { type: 'integer', description: 'Max lines. Default 100, max 500.' },
+      },
+    },
+  },
 ];
 
 // --- runs -----------------------------------------------------------------
@@ -733,7 +754,116 @@ function readOnlySql(sql) {
   }
 }
 
+// --- app log --------------------------------------------------------------
+// Written by portal-core's utils/logger.rs: one JSON record per line
+// ({seq, ts, level, source, context?, message}) under <app data dir>/logs.
+
+const LOG_LEVELS = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
+const LOG_FILES = ['portal.3.jsonl', 'portal.2.jsonl', 'portal.1.jsonl', 'portal.jsonl']; // oldest first
+
+// Tauri's app_data_dir for each build; a dev instance N > 1 nests one level down.
+function logDir(build, instance) {
+  const data =
+    process.platform === 'win32'
+      ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+      : process.platform === 'darwin'
+        ? join(homedir(), 'Library', 'Application Support')
+        : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  const app = `com.tanvoid0.portal-desktop${build === 'dev' ? '.dev' : ''}`;
+  return join(data, app, ...(instance > 1 ? [`instance-${instance}`] : []), 'logs');
+}
+
+function readLog(dir) {
+  const entries = [];
+  for (const file of LOG_FILES) {
+    let text;
+    try {
+      text = readFileSync(join(dir, file), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const raw of text.split('\n')) {
+      try {
+        entries.push(JSON.parse(raw));
+      } catch {} // blank, or cut off by a crash mid-write
+    }
+  }
+  return entries;
+}
+
+function sinceMs(since, now = Date.now()) {
+  if (!since) return 0;
+  const back = /^(\d+)\s*([smhd])$/.exec(String(since).trim());
+  if (back) return now - Number(back[1]) * { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[back[2]];
+  const at = Date.parse(since);
+  if (Number.isNaN(at)) throw new Error(`since "${since}" is neither a duration (30s, 15m, 2h, 1d) nor a date.`);
+  return at;
+}
+
+function searchLog(entries, { search, regex, level, source, context, since, last_run }) {
+  const min = level ? LOG_LEVELS.indexOf(level.toUpperCase()) : 0;
+  const from = sinceMs(since);
+  let match = () => true;
+  if (search && regex) {
+    const re = new RegExp(search, 'i');
+    match = (text) => re.test(text);
+  } else if (search) {
+    const needle = search.toLowerCase();
+    match = (text) => text.toLowerCase().includes(needle);
+  }
+  // Every launch numbers its lines from 0.
+  const start = last_run ? Math.max(entries.findLastIndex((e) => e.seq === 0), 0) : 0;
+  return entries.slice(start).filter(
+    (e) =>
+      LOG_LEVELS.indexOf(e.level) >= min &&
+      (!source || e.source === source) &&
+      (!context || (e.context ?? '').toLowerCase() === context.toLowerCase()) &&
+      (!from || Date.parse(e.ts) >= from) &&
+      match(`${e.context ?? ''} ${e.message}`),
+  );
+}
+
+function logLine(e) {
+  const message = e.message.length > 2000 ? `${e.message.slice(0, 2000)}…` : e.message;
+  return `${e.ts} ${String(e.level).padEnd(5)} ${e.source}${e.context ? `/${e.context}` : ''}: ${message.replace(/\n/g, '\n    ')}`;
+}
+
+// The newest lines that fit: for a log, the end is what must not be cut.
+function newest(list, budget = 20000) {
+  const kept = [];
+  let size = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    size += list[i].length + 1;
+    if (size > budget && kept.length) break;
+    kept.unshift(list[i]);
+  }
+  return kept;
+}
+
+// Asked directly, not through rpc(): reading a log must not launch the app.
+async function appState(build, instance) {
+  const url = build === 'dev' ? `http://127.0.0.1:${18420 + Math.max(instance ?? 1, 1)}` : BASE;
+  try {
+    const health = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(1500) })).json();
+    return `app running (v${health.version})`;
+  } catch {
+    return `app not answering at ${url} (closed, hung or crashed)`;
+  }
+}
+
 const handlers = {
+  async logs({ build = 'release', instance, limit, ...filter }) {
+    const dir = logDir(build, instance);
+    const [state, all] = [await appState(build, instance), readLog(dir)];
+    if (!all.length) {
+      return `No ${build} log in ${dir} · ${state}. ${build === 'dev' ? 'Run pnpm tauri:dev once.' : 'The installed release writes this from the first version that has app logging.'}`;
+    }
+    const hits = searchLog(all, filter);
+    const shown = newest(hits.slice(-Math.min(Math.max(limit ?? 100, 1), 500)).map(logLine));
+    const head = `${build} log · ${dir} · ${state} · ${hits.length} of ${all.length} lines match${hits.length > shown.length ? `, newest ${shown.length} shown` : ''} · last written ${ago(all.at(-1).ts)}`;
+    return [head, ...shown].join('\n');
+  },
+
   async pipelines({ project: ref, id }) {
     if (id) {
       const p = await rpc('get_pipeline', { pipeline_id: String(id) });
@@ -1406,6 +1536,24 @@ function selftest() {
     assert.doesNotThrow(() => readOnlySql(ok), ok);
   for (const bad of ['delete from t', 'select 1; drop table t', 'with a as (delete from t returning 1) select * from a', 'pragma writable_schema=1', 'select * into x from t', '/* hi */ update t set a=1'])
     assert.throws(() => readOnlySql(bad), bad);
+  const record = (seq, level, message, over = {}) => ({ seq, level, message, source: 'backend', ts: '2026-12-01T05:00:00.000Z', ...over });
+  const log = [
+    record(0, 'INFO', 'first launch'),
+    record(1, 'ERROR', 'old failure', { context: 'rpc' }),
+    record(0, 'INFO', 'second launch'),
+    record(1, 'WARN', 'Sync failed', { context: 'ipc', source: 'frontend', ts: '2026-12-01T06:00:00.000Z' }),
+  ];
+  const found = (filter) => searchLog(log, filter).map((e) => e.message);
+  assert.deepEqual(found({ level: 'warn' }), ['old failure', 'Sync failed']);
+  assert.deepEqual(found({ last_run: true }), ['second launch', 'Sync failed']);
+  assert.deepEqual(found({ search: 'FAIL', context: 'RPC' }), ['old failure']);
+  assert.deepEqual(found({ search: 'first|sync', regex: true }), ['first launch', 'Sync failed']);
+  assert.deepEqual(found({ source: 'frontend', since: '2026-12-01T05:30:00Z' }), ['Sync failed']);
+  assert.equal(sinceMs('15m', 1_000_000), 100_000);
+  assert.throws(() => sinceMs('yesterday'));
+  assert.deepEqual(newest(['aaaa', 'bbbb', 'cccc'], 10), ['bbbb', 'cccc']);
+  assert.ok(logDir('dev', 2).replace(/\\/g, '/').endsWith('com.tanvoid0.portal-desktop.dev/instance-2/logs'));
+  assert.ok(logDir('release').replace(/\\/g, '/').endsWith('com.tanvoid0.portal-desktop/logs'));
   console.log('portal.js selftest ok');
 }
 

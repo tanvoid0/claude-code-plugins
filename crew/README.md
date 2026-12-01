@@ -51,6 +51,7 @@ plainly when it is not.
 | `custom_scripts` / `custom_script_run` | The saved script library; run one (not sudo, interactive or parameterised ones). |
 | `workflow_run` | Run an embedded automation workflow. |
 | `db` | Database Explorer, read-only: sources, tables, describe, rows, one `SELECT` (200 rows max). Credential/vault tables refused. |
+| `logs` | Portal's own app log, searchable, for the release or a dev build: backend, frontend errors, failed commands, panics. Reads the files, so it works with the app down. Needs a Portal build with app logging. |
 | `docs` | Portal documents: list/search, get, create, update. No delete. |
 | `k8s` | Kubernetes, read-only: clusters, namespaces, pods, deployments, events, pod logs. Needs a cluster connected in Portal; never connects. |
 

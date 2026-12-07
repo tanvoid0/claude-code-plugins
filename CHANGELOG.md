@@ -76,6 +76,11 @@ behind the rules file have changed, and is silent otherwise.
 
 ## governor
 
+### 0.8.1
+
+**A branch name no longer makes a handoff stale.** The check read `feat/x` in the
+stamp line as a file, found none, and said STALE for any branch with a slash.
+
 ### 0.8.0
 
 **`/governor:design-md <brand>` puts one brand's `DESIGN.md` in the project.**

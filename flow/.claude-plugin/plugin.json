@@ -1,0 +1,32 @@
+{
+  "name": "flow",
+  "version": "0.2.0",
+  "description": "Fewer stops, checked finishes. /flow:spec asks every question up front and writes down the goal and the check that proves it done; an opt-in Stop gate runs that check whenever a turn changed files and sends failures back before the turn ends; /flow:merge lands finished branches and tidies what has landed.",
+  "author": {
+    "name": "Tanveer Hoque"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.js\" start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.js\" stop",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

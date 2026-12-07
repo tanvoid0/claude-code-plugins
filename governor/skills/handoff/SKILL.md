@@ -26,6 +26,7 @@ reads costs more than it saves.
 
 ## Next
 1. <the first concrete action the next session should take>
+   - Check: <command and expected result, or what you should see>
 2. ...
 
 ## Gotchas
@@ -41,6 +42,8 @@ Rules that make it worth its tokens:
   pays twice.
 - **Next steps as actions, not topics.** "Wire `AiChatExport` into
   `ai_assistant_page.dart`" beats "continue the chat export work".
+- **Every next step gets a check.** Otherwise the next session has to work out
+  what "done" looks like. If there is no way to check one, say that.
 - **Say what was ruled out.** Otherwise the next session tries it again.
 - **Do not summarise the conversation.** Nobody needs the narrative, only the
   position.

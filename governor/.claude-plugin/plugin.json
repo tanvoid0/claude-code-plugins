@@ -1,6 +1,6 @@
 {
   "name": "governor",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Token cost gate. Tallies every token class at its price off the session transcript, warns when context per turn, spend or burn rate runs hot, refuses shell commands whose output has no ceiling, and blocks tool calls once the budget is gone — which a session may extend itself, up to a ceiling only the user can lift. Adds skills to audit plugin cost and search the public plugin catalog.",
   "author": {
     "name": "Tanveer Hoque"

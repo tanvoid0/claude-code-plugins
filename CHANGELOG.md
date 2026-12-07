@@ -2,6 +2,12 @@
 
 ## governor
 
+### 0.6.1
+
+**A handoff says how to check each next step.** It listed what to do but not how
+to tell it had worked, so the fresh session had to work that out again. Both
+`/governor:handoff` and the automatic handoff at `Stop` now ask for it.
+
 ### 0.5.0
 
 **`weighted` mode, off by default.** The gate counted output tokens on the

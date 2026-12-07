@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+// The other half of the handoff: is .claude/handoff.md still true?
+//
+// A handoff describes the repo as it was. By the time a fresh session reads it,
+// someone may have committed, switched branch, rebased or deleted the file it
+// is built around — and a session that trusts a stale handoff does confident
+// work on a position that no longer exists. So the handoff is stamped with its
+// branch and commit when written, and checked against git before it is used.
+//
+//   node handoff.js stamp       the line a handoff starts with
+//   node handoff.js check       compare the handoff with the repo: FRESH / MOVED / STALE
+//   node handoff.js session     SessionStart hook: one line if a handoff is waiting
+//   node handoff.js precompact  PreCompact hook: what a compaction summary must keep
+//
+// Node standard library and git only. Never throws into a hook.
+
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const FILE = path.join('.claude', 'handoff.md');
+const SHOWN = '.claude/handoff.md';   // as printed: the same on every platform
+const STALE_DAYS = 7;
+const LIST = 6;            // most lines of any one list in the check report
+
+function git(cwd, args) {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 20,
+    }).replace(/\s+$/, '');   // trailing only: porcelain status lines start with a space
+  } catch {
+    return null;
+  }
+}
+
+function root(cwd) {
+  return git(cwd, ['rev-parse', '--show-toplevel']) || cwd;
+}
+
+function pad(n) { return String(n).padStart(2, '0'); }
+
+function stamp(cwd, now = new Date()) {
+  const r = root(cwd);
+  const branch = git(r, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const head = git(r, ['rev-parse', '--short', 'HEAD']);
+  const when = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ` +
+    `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())} UTC`;
+  return branch && head
+    ? `Written ${when} on branch \`${branch}\` at \`${head}\`.`
+    : `Written ${when}.`;
+}
+
+// What the handoff says about itself. Tolerant: a hand-written or older
+// handoff without a stamp still gets a check, just a weaker one.
+function parse(text) {
+  const out = { goal: '', written: null, branch: null, head: null, paths: [], questions: 0 };
+  const title = text.match(/^#\s*Handoff\s*[—–-]\s*(.+)$/m) || text.match(/^#\s*(.+)$/m);
+  if (title) out.goal = title[1].trim();
+
+  const s = text.match(/Written (\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?(?:\s*(?:UTC|Z))?(?: on branch `([^`]+)` at `([0-9a-f]{7,40})`)?/);
+  if (s) {
+    out.written = new Date(`${s[1]}T${s[2] || '00:00'}:00Z`);
+    if (isNaN(out.written)) out.written = null;
+    out.branch = s[3] || null;
+    out.head = s[4] || null;
+  }
+
+  // Paths are what the template asks for: `path/to/file.ext:120`.
+  const seen = new Set();
+  for (const m of text.matchAll(/`([^`\s]+)`/g)) {
+    let p = m[1].replace(/:\d+(?:-\d+)?$/, '').replace(/^\.\//, '');
+    if (!/[\/\\]/.test(p) && !/^[\w.-]+\.\w{1,6}$/.test(p)) continue;   // not path-shaped
+    if (/^(https?:|[~$<]|-)|[*?{}()|=]/.test(p)) continue;              // URLs, globs, commands, placeholders
+    if (p === SHOWN || seen.has(p)) continue;
+    seen.add(p);
+    out.paths.push(p);
+  }
+
+  const q = text.match(/^##\s*Questions[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
+  if (q) out.questions = (q[1].match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length;
+  return out;
+}
+
+function ago(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m}m`;
+  if (m < 48 * 60) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}
+
+function list(items) {
+  const shown = items.slice(0, LIST).map((x) => `  - ${x}`);
+  if (items.length > LIST) shown.push(`  - …and ${items.length - LIST} more`);
+  return shown;
+}
+
+function check(cwd, now = Date.now()) {
+  const r = root(cwd);
+  const file = path.join(r, FILE);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { verdict: 'NONE', report: `no handoff at ${SHOWN}` }; }
+
+  const h = parse(text);
+  const written = h.written ? h.written.getTime() : fs.statSync(file).mtimeMs;
+  const branch = git(r, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const head = git(r, ['rev-parse', '--short', 'HEAD']);
+  const stale = [], moved = [], notes = [];
+
+  if (!h.written) notes.push('no "Written …" stamp: age taken from the file, branch and commit unknown');
+  const age = now - written;
+  if (age > STALE_DAYS * 864e5) stale.push(`written ${ago(age)} ago`);
+  if (h.branch && branch && h.branch !== branch) stale.push(`branch was \`${h.branch}\`, now \`${branch}\``);
+
+  // Files changed since the handoff: commits after its stamp, plus the working tree.
+  let changed = null;
+  if (h.head && head) {
+    const known = git(r, ['cat-file', '-e', `${h.head}^{commit}`]) !== null;
+    const ancestor = known && git(r, ['merge-base', '--is-ancestor', h.head, 'HEAD']) !== null;
+    if (!ancestor) {
+      stale.push(`HEAD no longer contains \`${h.head}\` (rebased, reset or another branch)`);
+    } else {
+      const log = git(r, ['log', '--format=%h %s', `${h.head}..HEAD`]) || '';
+      const commits = log ? log.split('\n') : [];
+      if (commits.length) moved.push(`${commits.length} commit(s) since:`, ...list(commits));
+      changed = new Set((git(r, ['diff', '--name-only', h.head, 'HEAD']) || '').split('\n').filter(Boolean));
+    }
+  }
+  const dirty = (git(r, ['status', '--porcelain']) || '').split('\n').filter(Boolean)
+    .map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop())
+    .filter((p) => p !== SHOWN && p !== '.claude/');   // the handoff itself, when it is not ignored
+  const dirtySet = new Set(dirty);
+
+  const missing = [], touched = [];
+  for (const p of h.paths) {
+    const abs = path.join(r, p);
+    if (!fs.existsSync(abs)) { missing.push(p); continue; }
+    const norm = p.replace(/\\/g, '/');
+    const since = changed ? changed.has(norm) || dirtySet.has(norm)
+      : (() => { try { return fs.statSync(abs).mtimeMs > written + 1000; } catch { return false; } })();
+    if (since) touched.push(p);
+  }
+  if (missing.length) stale.push('named in the handoff but missing:', ...list(missing));
+  if (touched.length) moved.push('named in the handoff and changed since:', ...list(touched));
+  if (dirty.length) notes.push(`${dirty.length} uncommitted file(s) in the working tree`);
+  if (h.questions) notes.push(`${h.questions} open question(s) for the user in the handoff`);
+
+  const verdict = stale.length ? 'STALE' : moved.length ? 'MOVED' : 'FRESH';
+  const report = [
+    `handoff: ${SHOWN} — "${h.goal || 'untitled'}"`,
+    `written ${ago(age)} ago${h.branch ? ` on \`${h.branch}\` at \`${h.head}\`` : ''}; now \`${branch || '?'}\` at \`${head || '?'}\``,
+    `verdict: ${verdict}`,
+    ...stale, ...moved, ...notes.map((n) => `note: ${n}`),
+  ].join('\n');
+  return { verdict, report };
+}
+
+function readEvent() {
+  try { return JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return {}; }
+}
+
+// SessionStart (startup|clear). One factual line, nothing when there is no
+// handoff. Not on resume: a resumed session replays its old hook output, and
+// it already has the conversation the handoff was written from.
+function session(ev) {
+  const r = root(typeof ev.cwd === 'string' ? ev.cwd : process.cwd());
+  const file = path.join(r, FILE);
+  if (!fs.existsSync(file)) return '';
+  let h;
+  try { h = parse(fs.readFileSync(file, 'utf8').slice(0, 20000)); } catch { return ''; }
+  const written = h.written ? h.written.getTime() : fs.statSync(file).mtimeMs;
+  const goal = h.goal ? ` for "${h.goal.slice(0, 100)}"` : '';
+  return `A handoff${goal} is waiting in ${SHOWN}, written ${ago(Date.now() - written)} ago` +
+    `${h.branch ? ` on \`${h.branch}\`` : ''}. /governor:continue checks it against the repo and resumes it.`;
+}
+
+// PreCompact. Stdout becomes instructions for the compaction summary — the
+// same things a handoff keeps, because a summary is a handoff the model writes
+// to itself, and the reasoning is what it loses first.
+const PRECOMPACT = 'Keep in the summary, with paths and names rather than descriptions: ' +
+  'the goal; each decision made and its reason; what was tried and ruled out; the files ' +
+  'being changed and what is left in each; the next steps, each with the command or ' +
+  'observation that shows it is done; and any question still waiting on the user. ' +
+  'Drop tool output that has already been acted on.';
+
+function selftest() {
+  const assert = require('assert');
+  const os = require('os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-handoff-'));
+  const g = (...a) => execFileSync('git', ['-C', tmp, ...a], { stdio: 'ignore' });
+  const write = (p, s) => { fs.mkdirSync(path.dirname(path.join(tmp, p)), { recursive: true }); fs.writeFileSync(path.join(tmp, p), s); };
+
+  try {
+    g('init', '-q', '-b', 'main');
+    g('config', 'user.email', 'selftest@example.invalid');
+    g('config', 'user.name', 'selftest');
+    g('config', 'commit.gpgsign', 'false');
+    write('src/a.js', 'a');
+    write('src/b.js', 'b');
+    write('.gitignore', '.claude/\n');
+    g('add', '.');
+    g('commit', '-qm', 'one');
+
+    assert.strictEqual(check(tmp).verdict, 'NONE', 'no handoff, no verdict');
+    assert.strictEqual(session({ cwd: tmp }), '', 'no handoff, silent session start');
+
+    const s = stamp(tmp);
+    assert.ok(/^Written \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC on branch `main` at `[0-9a-f]{7,}`\.$/.test(s), 'stamp format: ' + s);
+    const doc = `# Handoff — ship the parser\n\n${s}\n\n## Files that matter\n- \`src/a.js:12\` — x\n- \`src/b.js\` — y\n- \`npm test\` is the check\n- see https://example.com/x.js\n\n## Questions for the user\n- which base?\n- keep the flag?\n\n## Next\n1. do it\n`;
+    write('.claude/handoff.md', doc);
+
+    const p = parse(doc);
+    assert.strictEqual(p.goal, 'ship the parser');
+    assert.strictEqual(p.branch, 'main');
+    assert.deepStrictEqual(p.paths, ['src/a.js', 'src/b.js'], 'paths, not commands or urls: ' + p.paths);
+    assert.strictEqual(p.questions, 2, 'counts open questions');
+
+    let c = check(tmp);
+    assert.strictEqual(c.verdict, 'FRESH', c.report);
+    assert.ok(/2 open question/.test(c.report), 'reports open questions');
+    assert.ok(/ship the parser/.test(session({ cwd: tmp })), 'session start names the goal');
+
+    write('src/c.js', 'c');
+    c = check(tmp);
+    assert.strictEqual(c.verdict, 'FRESH', 'an unrelated untracked file does not move it');
+    assert.ok(/1 uncommitted/.test(c.report), 'but it is noted');
+
+    write('src/a.js', 'a2');
+    g('add', 'src/a.js');
+    g('commit', '-qm', 'two');
+    c = check(tmp);
+    assert.strictEqual(c.verdict, 'MOVED', c.report);
+    assert.ok(/1 commit\(s\) since/.test(c.report) && /src\/a\.js/.test(c.report), 'names the commit and the file');
+
+    write('src/b.js', 'b2');
+    assert.ok(/src\/b\.js/.test(check(tmp).report), 'an uncommitted edit to a named file counts as changed');
+
+    g('checkout', '-qb', 'other');
+    c = check(tmp);
+    assert.strictEqual(c.verdict, 'STALE', 'another branch is stale');
+    g('checkout', '-q', 'main');
+
+    fs.rmSync(path.join(tmp, 'src/b.js'));
+    c = check(tmp);
+    assert.strictEqual(c.verdict, 'STALE', 'a missing named file is stale');
+    assert.ok(/missing:\n  - src\/b\.js/.test(c.report), c.report);
+
+    // Rewritten history: the stamped commit is no longer an ancestor.
+    g('checkout', '-q', '--', '.');
+    g('reset', '-q', '--hard', 'HEAD~1');
+    write('src/a.js', 'a3');
+    g('commit', '-qam', 'rewritten');
+    fs.writeFileSync(path.join(tmp, '.claude/handoff.md'), doc.replace(/at `[0-9a-f]+`/, 'at `deadbee`'));
+    assert.ok(/no longer contains/.test(check(tmp).report), 'an unknown stamped commit is caught');
+
+    // Old and unstamped: falls back to the file's age.
+    const old = new Date(Date.now() - 10 * 864e5);
+    fs.writeFileSync(path.join(tmp, '.claude/handoff.md'), '# Handoff — old\n\n- `src/a.js`\n');
+    fs.utimesSync(path.join(tmp, '.claude/handoff.md'), old, old);
+    c = check(tmp);
+    assert.strictEqual(c.verdict, 'STALE', 'ten days old is stale');
+    assert.ok(/no "Written/.test(c.report), 'says the stamp is missing');
+
+    // Not a repo at all: still works, no throw.
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-handoff-bare-'));
+    fs.mkdirSync(path.join(bare, '.claude'));
+    fs.writeFileSync(path.join(bare, '.claude/handoff.md'), '# Handoff — loose\n');
+    assert.strictEqual(check(bare).verdict, 'FRESH', 'works outside git');
+    assert.ok(/^Written [^`]+\.$/.test(stamp(bare)), 'stamp outside git has no branch');
+    fs.rmSync(bare, { recursive: true, force: true });
+
+    assert.ok(PRECOMPACT.length < 1000, 'compaction instructions stay short');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('handoff selftest ok');
+}
+
+if (require.main === module) {
+  const mode = process.argv[2];
+  try {
+    if (process.argv.includes('--selftest')) selftest();
+    else if (mode === 'stamp') console.log(stamp(process.cwd()));
+    else if (mode === 'check') {
+      const { verdict, report } = check(process.cwd());
+      console.log(report);
+      process.exitCode = verdict === 'NONE' ? 1 : 0;
+    } else if (mode === 'session') {
+      const line = session(readEvent());
+      if (line) process.stdout.write(line);
+    } else if (mode === 'precompact') {
+      process.stdout.write(PRECOMPACT);
+    } else {
+      console.error('usage: handoff.js stamp | check | session | precompact | --selftest');
+      process.exitCode = 2;
+    }
+  } catch (e) {
+    if (process.argv.includes('--selftest')) throw e;
+    // A hook must never break the session it runs in.
+    if (mode === 'stamp' || mode === 'check') { console.error(String(e && e.message || e)); process.exitCode = 1; }
+  }
+}
+
+module.exports = { stamp, check, parse, session };

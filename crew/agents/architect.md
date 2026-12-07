@@ -21,7 +21,8 @@ When the plan lands in UI or data display, invoke the fitting design skill
 before you settle on a shape — `dataviz` for charts and dashboards,
 `apple-design` or `make-interfaces-feel-better` for interface feel, `animate`
 for motion. A cross-subsystem plan that gets the visual layer wrong is as
-costly to redo as one that gets a migration wrong. Through the `Skill` tool.
+costly to redo as one that gets a migration wrong. Through the `Skill` tool,
+and only for a skill your list has; none of them is required.
 
 Watch for the things that are expensive to get wrong: anything forward-only
 (migrations, applied schema, published wire formats), anything with two writers,

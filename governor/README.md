@@ -34,9 +34,23 @@ expensive session buys the first turn of a cheap one.
 
 At 300k of context, or once the budget is spent, a `Stop` hook fires **once**
 and asks for `.claude/handoff.md` — goal, state, files with paths, decisions and
-their reasons, next actions, gotchas. The next session starts with
-`read .claude/handoff.md` and skips the archaeology. `/governor:handoff` does
-the same on demand, at any size.
+their reasons, next actions with a check for each, gotchas, dated and with no
+secrets. `/governor:handoff` does the same on demand, at any size.
+
+The next session runs `/governor:continue`, which checks the handoff before
+trusting it. A handoff is stamped with its branch and commit; `hooks/handoff.js
+check` compares that with the repo and says **FRESH**, **MOVED** (commits
+landed, or a file it names has changed — read those first) or **STALE** (another
+branch, rewritten history, a named file gone, or a week old — ask before acting).
+Open questions are asked in one batch up front, then the `Next` list is worked
+step by step against each step's check. Done, the handoff is deleted; not done,
+it is rewritten.
+
+Two hooks keep it in view. At startup and after `/clear`, one factual line says a
+handoff is waiting — nothing when there is none, and never on resume, which
+replays old hook output. Before compaction, the summary is told to keep what a
+handoff keeps: decisions and why, what was ruled out, next steps and their
+checks.
 
 It cannot loop: `stop_hook_active` is honoured, and the session's state file
 records that it has already fired.
@@ -171,7 +185,8 @@ environment.
 
 ## Skills
 
-Two on-demand skills, ~126 tokens always-on between them.
+`handoff` and `continue` are described [above](#the-handoff); `skill` under
+[parked skills](#parked-skills). Two more, ~126 tokens always-on between them:
 
 - **`plugin-audit`** — what every installed plugin costs in always-on context,
   sorted, with the `disable` commands. Shells out to `claude plugin list` and
@@ -196,7 +211,7 @@ claude plugin install governor@tanvoid0
 ## Check
 
 ```bash
-node hooks/governor.js --selftest
+node hooks/governor.js --selftest && node hooks/handoff.js --selftest
 ```
 
 ```bash

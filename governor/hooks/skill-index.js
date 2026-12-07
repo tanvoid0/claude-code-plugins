@@ -96,8 +96,8 @@ function main() {
   // cheapest way to use it is to hand the work to a crew agent that invokes it
   // itself, on a model pinned below this session's.
   const crew = 'Frontend, motion or chart work → hand it to crew:coder, ' +
-    'crew:planner or crew:architect; they invoke the fitting design skill ' +
-    '(make-interfaces-feel-better, apple-design, animate, dataviz) themselves.';
+    'crew:planner or crew:architect; they invoke a fitting design skill ' +
+    'themselves when one is installed.';
 
   const body = index();
   process.stdout.write(body ? `${body}\n\n${crew}` : crew);

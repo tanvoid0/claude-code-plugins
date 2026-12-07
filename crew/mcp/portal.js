@@ -10,7 +10,8 @@
 // `node portal.js --selftest` checks project resolution without Portal.
 
 const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
+const { homedir } = require('node:os');
 const { join } = require('node:path');
 
 const BASE = process.env.PORTAL_URL || 'http://127.0.0.1:18420';
@@ -582,6 +583,75 @@ const tools = [
     description: 'Status and the end of the output of a run started with the run tool (still running, finished, failed, or stopped by the user).',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'Run id from the run tool.' } }, required: ['id'] },
   },
+  {
+    name: 'db',
+    description:
+      'Read-only look into Portal\'s Database Explorer sources (SQLite, Postgres, MySQL). action "sources" (default) lists them; "tables" and "describe" (table) show the schema; "rows" (table, limit, offset) pages a table; "query" runs one SELECT (max 200 rows, flagged when truncated). Writes are refused; tables holding credentials or the vault are off limits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['sources', 'tables', 'describe', 'rows', 'query'] },
+        source: { type: 'string', description: 'Source id from action "sources".' },
+        table: { type: 'string', description: 'For describe and rows.' },
+        sql: { type: 'string', description: 'For query: a single SELECT (or WITH ... SELECT).' },
+        limit: { type: 'integer', description: 'Rows for "rows". Default 50, max 200.' },
+        offset: { type: 'integer', description: 'First row for "rows". Default 0.' },
+      },
+    },
+  },
+  {
+    name: 'docs',
+    description:
+      'Portal documents. action "list" (default, newest first; query to search), "get" (id, full content, long ones cut), "create" (title, content, tags), "update" (id plus any of title, content, tags, archived; content replaces the whole text). No delete.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'create', 'update'] },
+        id: { type: 'integer', description: 'Document id, for get and update.' },
+        query: { type: 'string', description: 'For list: search the documents.' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        archived: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'k8s',
+    description:
+      'Read-only Kubernetes in Portal. action "clusters" (default) lists kubeconfig clusters and which is connected; once one is connected in Portal: "namespaces", "pods", "deployments", "events" (namespace optional) and "logs" (namespace, pod, container, tail). Never connects or changes anything; secrets and configmaps are not exposed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['clusters', 'namespaces', 'pods', 'deployments', 'events', 'logs'] },
+        namespace: { type: 'string', description: 'Default: all namespaces. Required for logs.' },
+        pod: { type: 'string', description: 'For logs.' },
+        container: { type: 'string', description: 'For logs, when the pod has several.' },
+        tail: { type: 'integer', description: 'Log lines. Default 80, max 500.' },
+        limit: { type: 'integer', description: 'Rows for lists. Default 50, max 200.' },
+      },
+    },
+  },
+  {
+    name: 'logs',
+    description:
+      'Portal Desktop\'s own app log, for debugging the app itself: backend lines, frontend console errors and error toasts, failed commands and panics. Searches the log files, so it works when the app is hung, crashed or closed, and never starts it. build "release" (default, the installed app) or "dev" (pnpm tauri:dev). Newest matches last.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        build: { type: 'string', enum: ['release', 'dev'] },
+        instance: { type: 'integer', description: 'Dev instance number from scripts/dev-instance.mjs, when above 1.' },
+        search: { type: 'string', description: 'Case-insensitive text to find in the message or context.' },
+        regex: { type: 'boolean', description: 'Treat search as a regular expression.' },
+        level: { type: 'string', enum: ['debug', 'info', 'warn', 'error'], description: 'This level and worse.' },
+        source: { type: 'string', enum: ['backend', 'frontend'] },
+        context: { type: 'string', description: 'Exact context, e.g. panic, rpc, ipc, console, uncaught, daemon.' },
+        since: { type: 'string', description: 'A duration back from now (30s, 15m, 2h, 1d) or an ISO date-time.' },
+        last_run: { type: 'boolean', description: 'Only the most recent launch of the app.' },
+        limit: { type: 'integer', description: 'Max lines. Default 100, max 500.' },
+      },
+    },
+  },
 ];
 
 // --- runs -----------------------------------------------------------------
@@ -656,7 +726,144 @@ async function describeExecution(id, stepId) {
     .join('\n');
 }
 
+// db / docs / k8s share these: cap a block of text, cap a list.
+const clip = (str, n = 20000) => (str.length > n ? `${str.slice(0, n)}\n…truncated (${str.length - n} more chars).` : str);
+const lines = (list, n, f) => list.slice(0, n).map(f).join('\n') + (list.length > n ? `\n…${list.length - n} more; narrow it or raise limit.` : '');
+const cap = (limit) => Math.min(Math.max(limit ?? 50, 1), 200);
+
+// db: Portal's own database holds the vault and tokens; keep those tables out of reach.
+// ponytail: name match on the text, so a harmless column called "secret" is refused too; no SQL parser.
+const DB_SECRET = /credential|vault|secret|github_connections|device_approvals|project_env|sdk_environment_variables/i;
+const cell = (v) => {
+  const t = v === null ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return t.length > 120 ? `${t.slice(0, 120)}…` : t;
+};
+
+// One statement, SELECT or WITH ... SELECT, no write keyword. Defence in depth: SQLite opens
+// read-only and the server drivers wrap the text in SELECT * FROM (...).
+function readOnlySql(sql) {
+  const s = String(sql)
+    .replace(/--.*$/gm, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`/g, "''")
+    .trim()
+    .replace(/;+$/, '')
+    .trim();
+  if (!/^(select|with)\b/i.test(s) || s.includes(';') || /\b(insert|update|delete|drop|alter|create|attach|pragma|truncate|into|merge)\b/i.test(s)) {
+    throw new Error('db runs a single read-only SELECT (or WITH ... SELECT); writes are not available here.');
+  }
+}
+
+// --- app log --------------------------------------------------------------
+// Written by portal-core's utils/logger.rs: one JSON record per line
+// ({seq, ts, level, source, context?, message}) under <app data dir>/logs.
+
+const LOG_LEVELS = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
+const LOG_FILES = ['portal.3.jsonl', 'portal.2.jsonl', 'portal.1.jsonl', 'portal.jsonl']; // oldest first
+
+// Tauri's app_data_dir for each build; a dev instance N > 1 nests one level down.
+function logDir(build, instance) {
+  const data =
+    process.platform === 'win32'
+      ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+      : process.platform === 'darwin'
+        ? join(homedir(), 'Library', 'Application Support')
+        : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  const app = `com.tanvoid0.portal-desktop${build === 'dev' ? '.dev' : ''}`;
+  return join(data, app, ...(instance > 1 ? [`instance-${instance}`] : []), 'logs');
+}
+
+function readLog(dir) {
+  const entries = [];
+  for (const file of LOG_FILES) {
+    let text;
+    try {
+      text = readFileSync(join(dir, file), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const raw of text.split('\n')) {
+      try {
+        entries.push(JSON.parse(raw));
+      } catch {} // blank, or cut off by a crash mid-write
+    }
+  }
+  return entries;
+}
+
+function sinceMs(since, now = Date.now()) {
+  if (!since) return 0;
+  const back = /^(\d+)\s*([smhd])$/.exec(String(since).trim());
+  if (back) return now - Number(back[1]) * { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[back[2]];
+  const at = Date.parse(since);
+  if (Number.isNaN(at)) throw new Error(`since "${since}" is neither a duration (30s, 15m, 2h, 1d) nor a date.`);
+  return at;
+}
+
+function searchLog(entries, { search, regex, level, source, context, since, last_run }) {
+  const min = level ? LOG_LEVELS.indexOf(level.toUpperCase()) : 0;
+  const from = sinceMs(since);
+  let match = () => true;
+  if (search && regex) {
+    const re = new RegExp(search, 'i');
+    match = (text) => re.test(text);
+  } else if (search) {
+    const needle = search.toLowerCase();
+    match = (text) => text.toLowerCase().includes(needle);
+  }
+  // Every launch numbers its lines from 0.
+  const start = last_run ? Math.max(entries.findLastIndex((e) => e.seq === 0), 0) : 0;
+  return entries.slice(start).filter(
+    (e) =>
+      LOG_LEVELS.indexOf(e.level) >= min &&
+      (!source || e.source === source) &&
+      (!context || (e.context ?? '').toLowerCase() === context.toLowerCase()) &&
+      (!from || Date.parse(e.ts) >= from) &&
+      match(`${e.context ?? ''} ${e.message}`),
+  );
+}
+
+function logLine(e) {
+  const message = e.message.length > 2000 ? `${e.message.slice(0, 2000)}…` : e.message;
+  return `${e.ts} ${String(e.level).padEnd(5)} ${e.source}${e.context ? `/${e.context}` : ''}: ${message.replace(/\n/g, '\n    ')}`;
+}
+
+// The newest lines that fit: for a log, the end is what must not be cut.
+function newest(list, budget = 20000) {
+  const kept = [];
+  let size = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    size += list[i].length + 1;
+    if (size > budget && kept.length) break;
+    kept.unshift(list[i]);
+  }
+  return kept;
+}
+
+// Asked directly, not through rpc(): reading a log must not launch the app.
+async function appState(build, instance) {
+  const url = build === 'dev' ? `http://127.0.0.1:${18420 + Math.max(instance ?? 1, 1)}` : BASE;
+  try {
+    const health = await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(1500) })).json();
+    return `app running (v${health.version})`;
+  } catch {
+    return `app not answering at ${url} (closed, hung or crashed)`;
+  }
+}
+
 const handlers = {
+  async logs({ build = 'release', instance, limit, ...filter }) {
+    const dir = logDir(build, instance);
+    const [state, all] = [await appState(build, instance), readLog(dir)];
+    if (!all.length) {
+      return `No ${build} log in ${dir} · ${state}. ${build === 'dev' ? 'Run pnpm tauri:dev once.' : 'The installed release writes this from the first version that has app logging.'}`;
+    }
+    const hits = searchLog(all, filter);
+    const shown = newest(hits.slice(-Math.min(Math.max(limit ?? 100, 1), 500)).map(logLine));
+    const head = `${build} log · ${dir} · ${state} · ${hits.length} of ${all.length} lines match${hits.length > shown.length ? `, newest ${shown.length} shown` : ''} · last written ${ago(all.at(-1).ts)}`;
+    return [head, ...shown].join('\n');
+  },
+
   async pipelines({ project: ref, id }) {
     if (id) {
       const p = await rpc('get_pipeline', { pipeline_id: String(id) });
@@ -1049,6 +1256,93 @@ ${r.note}`;
     return out.join('\n');
   },
 
+  async db({ action = 'sources', source, table, sql, limit, offset }) {
+    if (action === 'sources') {
+      return (await rpc('db_list_sources')).map((x) => `${x.id} ${x.label} [${x.engine}] ${x.detail}`).join('\n') || 'No sources.';
+    }
+    if (!source) throw new Error('source is required (an id from db action "sources").');
+    if (DB_SECRET.test(`${table ?? ''} ${sql ?? ''}`)) throw new Error('That touches credential or vault data, which db does not expose.');
+    if (action === 'tables') {
+      return lines(await rpc('db_list_tables', { source_id: source }), 200, (x) => `${x.name}${x.kind === 'table' ? '' : ` (${x.kind})`}`) || 'No tables.';
+    }
+    if ((action === 'describe' || action === 'rows') && !table) throw new Error(`table is required for ${action}.`);
+    if (action === 'describe') {
+      const cols = await rpc('db_describe_table', { source_id: source, table });
+      return cols.map((c) => `${c.name} ${c.dataType}${c.pk ? ' pk' : ''}${c.notNull ? ' not null' : ''}${c.defaultValue != null ? ` default ${c.defaultValue}` : ''}`).join('\n') || `No columns for ${table}.`;
+    }
+    let r;
+    if (action === 'rows') r = await rpc('db_fetch_rows', { source_id: source, table, limit: cap(limit), offset: Math.max(offset ?? 0, 0) });
+    else if (action === 'query') {
+      if (!sql) throw new Error('sql is required for query.');
+      readOnlySql(sql);
+      r = await rpc('db_run_query', { source_id: source, sql });
+    } else throw new Error(`Unknown db action ${action}.`);
+    const rows = r.rows.slice(0, 200);
+    return clip([r.columns.join(' | '), ...rows.map((x) => x.map(cell).join(' | ')), `${rows.length} row(s)${r.truncated || r.rows.length > 200 ? ', truncated at 200' : ''}`].join('\n'));
+  },
+
+  async docs({ action = 'list', id, query, title, content, tags: tagList, archived }) {
+    const row = (d) => `#${d.id} ${d.title}${tags(d).length ? ` [${tags(d).join(', ')}]` : ''}${d.is_archived ? ' (archived)' : ''} · ${ago(d.updated_at ?? d.created_at)}`;
+    if (action === 'list') {
+      const docs = query ? await rpc('search_documents', { query }) : await rpc('get_documents');
+      docs.sort((a, b) => Date.parse(b.updated_at ?? 0) - Date.parse(a.updated_at ?? 0));
+      return lines(docs, 100, row) || 'No documents.';
+    }
+    if (action === 'get') {
+      if (!id) throw new Error('id is required for get.');
+      const d = await rpc('get_document', { id });
+      if (!d) throw new Error(`No document #${id}.`);
+      return clip(`${row(d)}\n\n${d.content}`, 12000);
+    }
+    if (action === 'create') {
+      if (!title || content === undefined) throw new Error('title and content are required for create.');
+      return `Created ${row(await rpc('create_document', { command: { title, content, tags: tagList, is_archived: archived } }))}`;
+    }
+    if (action === 'update') {
+      if (!id) throw new Error('id is required for update.');
+      const command = { title, content, tags: tagList, is_archived: archived };
+      if (Object.values(command).every((v) => v === undefined)) throw new Error('Nothing to change: pass title, content, tags or archived.');
+      return `Updated ${row(await rpc('update_document', { id, command }))}`;
+    }
+    throw new Error(`Unknown docs action ${action}.`);
+  },
+
+  async k8s({ action = 'clusters', namespace, pod, container, tail: n, limit }) {
+    const max = cap(limit);
+    if (action === 'clusters') {
+      const cur = await rpc('k8s_get_current_cluster').catch(() => null);
+      const state = (c) => (typeof c.status === 'string' ? c.status : `error: ${c.status?.Error ?? '?'}`);
+      return (
+        lines(await rpc('k8s_load_clusters'), max, (c) => `${cur?.name === c.name ? '*' : ' '} ${c.name} (context ${c.context}, ns ${c.namespace}) ${state(c)}${c.version ? ` ${c.version}` : ''}`) ||
+        'No clusters in the kubeconfig.'
+      );
+    }
+    // The shared client is only set by Portal's own connect; never connect on the caller's behalf.
+    if (!(await rpc('k8s_is_connected'))) {
+      return 'No Kubernetes cluster is connected in Portal. Connect one on its Kubernetes page, then retry; this tool never connects. (action "clusters" lists what is available.)';
+    }
+    const ns = namespace || null;
+    if (action === 'namespaces') return lines(await rpc('k8s_list_namespaces'), max, (x) => `${x.name} ${x.status} ${x.age}`) || 'None.';
+    if (action === 'pods') {
+      return lines(await rpc('k8s_list_pods', { namespace: ns }), max, (p) => `${p.namespace}/${p.name} ${p.status} ready ${p.ready} restarts ${p.restarts} ${p.age}`) || 'No pods.';
+    }
+    if (action === 'deployments') {
+      const d = await rpc('k8s_list_deployments', { namespace: ns });
+      return lines(d, max, (x) => `${x.namespace}/${x.name} ${x.available}/${x.desired} available, ${x.up_to_date} up to date ${x.age}`) || 'No deployments.';
+    }
+    if (action === 'events') {
+      const ev = (await rpc('k8s_list_events', { namespace: ns })).sort((a, b) => Date.parse(b.last_timestamp ?? 0) - Date.parse(a.last_timestamp ?? 0));
+      return lines(ev, max, (e) => `${ago(e.last_timestamp)} ${e.type_ ?? ''} ${e.reason} ${e.involved_object?.kind}/${e.involved_object?.name}${e.count > 1 ? ` x${e.count}` : ''}: ${String(e.message).slice(0, 200)}`) || 'No events.';
+    }
+    if (action === 'logs') {
+      if (!namespace || !pod) throw new Error('namespace and pod are required for logs.');
+      const k = Math.min(Math.max(n ?? 80, 1), 500);
+      const raw = await rpc('k8s_get_pod_logs', { namespace, pod_name: pod, container: container ?? null, follow: false, tail_lines: k });
+      return clip(tail(raw, k)) || 'No logs.';
+    }
+    throw new Error(`Unknown k8s action ${action}.`);
+  },
+
   async create_project({ name, path, description }) {
     const dir = path || process.cwd();
     const norm = (s) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -1238,6 +1532,28 @@ function selftest() {
   assert.equal(failureNote({ status: 'failed', error: 'Working directory does not exist: X\n' }, ''), '\n--- error ---\nWorking directory does not exist: X');
   assert.equal(failureNote({ status: 'failed', error: 'Exit code 1\nboom' }, 'boom'), ''); // the output already says it
   assert.equal(failureNote({ status: 'success' }, ''), '');
+  for (const ok of ['select 1', ' SELECT * FROM t; ', 'with a as (select 1) select * from a', "select ';' as x -- drop table t", 'select "update" from t'])
+    assert.doesNotThrow(() => readOnlySql(ok), ok);
+  for (const bad of ['delete from t', 'select 1; drop table t', 'with a as (delete from t returning 1) select * from a', 'pragma writable_schema=1', 'select * into x from t', '/* hi */ update t set a=1'])
+    assert.throws(() => readOnlySql(bad), bad);
+  const record = (seq, level, message, over = {}) => ({ seq, level, message, source: 'backend', ts: '2026-12-01T05:00:00.000Z', ...over });
+  const log = [
+    record(0, 'INFO', 'first launch'),
+    record(1, 'ERROR', 'old failure', { context: 'rpc' }),
+    record(0, 'INFO', 'second launch'),
+    record(1, 'WARN', 'Sync failed', { context: 'ipc', source: 'frontend', ts: '2026-12-01T06:00:00.000Z' }),
+  ];
+  const found = (filter) => searchLog(log, filter).map((e) => e.message);
+  assert.deepEqual(found({ level: 'warn' }), ['old failure', 'Sync failed']);
+  assert.deepEqual(found({ last_run: true }), ['second launch', 'Sync failed']);
+  assert.deepEqual(found({ search: 'FAIL', context: 'RPC' }), ['old failure']);
+  assert.deepEqual(found({ search: 'first|sync', regex: true }), ['first launch', 'Sync failed']);
+  assert.deepEqual(found({ source: 'frontend', since: '2026-12-01T05:30:00Z' }), ['Sync failed']);
+  assert.equal(sinceMs('15m', 1_000_000), 100_000);
+  assert.throws(() => sinceMs('yesterday'));
+  assert.deepEqual(newest(['aaaa', 'bbbb', 'cccc'], 10), ['bbbb', 'cccc']);
+  assert.ok(logDir('dev', 2).replace(/\\/g, '/').endsWith('com.tanvoid0.portal-desktop.dev/instance-2/logs'));
+  assert.ok(logDir('release').replace(/\\/g, '/').endsWith('com.tanvoid0.portal-desktop/logs'));
   console.log('portal.js selftest ok');
 }
 

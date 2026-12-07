@@ -1,6 +1,90 @@
 # Changelog
 
+## flow
+
+### 0.2.0
+
+**A turn that changed files ends with a passing check, or says why not.** Put
+`{ "check": "npm test" }` in `.claude/flow.json`. When a turn ends and the
+working tree has changed since the check last passed, a `Stop` hook runs it. A
+failure goes back to the model with the last 40 lines of output. Edits made
+through the shell count too, because the hook compares the tree rather than
+watching tools. After two failed attempts in a row, the turn ends and the user
+is told. A new prompt starts the count again.
+
+A command named in a repo file and run without a prompt would let any cloned
+repo run code, so the check does not run until you trust that exact command
+for that repo with `node hooks/gate.js trust`. Change the command and it has to
+be trusted again. Until then the hook says so once per session and never blocks.
+
+**`/flow:spec` asks every question up front.** It reads the repo first, then
+asks in batched multiple-choice rounds, usually one and never more than three,
+only about what changes what gets built. Choices that are cheap to reverse are
+made and written down as assumptions. It writes `.claude/spec.md` with the goal,
+the done check and the scope, and offers to make the done check the gate.
+
+### 0.1.0
+
+**`/flow:merge`: land what is finished, tidy what has landed.** One script call
+surveys uncommitted files, stashes, branches and worktrees, and proposes an
+action for each. Every decision is asked in one grouped question, and after that
+it does not stop. A branch is merged only if the project's check passes on the
+staged merge; a failure or conflict is aborted and the branch kept.
+
+Squash and rebase merges count as landed, which `git branch -d` misses. Only
+the script deletes, after re-checking each item: never a dirty, locked or
+in-use worktree, one holding `.env` or keys, or a branch with commits not in
+the base.
+
+## hands
+
+### 0.6.0
+
+**It learns how a project is built and tested.** `/hands:learn` writes
+`.claude/rules/project.md` from what the repo declares and what has passed in
+past sessions, and shows you the diff first.
+
+Two hooks come with it. One notes whether each build command passed or failed,
+in `~/.claude/hands-state/`. The other says at session start when the sources
+behind the rules file have changed, and is silent otherwise.
+`HANDS_LEARN_OFF=1` turns both off.
+
 ## governor
+
+### 0.7.0
+
+**A handoff is checked before it is trusted.** `/governor:continue` compares
+`.claude/handoff.md` with the repo and says FRESH, MOVED (commits landed, or a
+file it names has changed) or STALE (another branch, rewritten history, a named
+file gone, or over a week old). It then asks any open questions in one batch
+and works the `Next` list, running each step's check. When everything is done it
+deletes the handoff; when work is left it rewrites it.
+
+For the check to work, a handoff now starts with a stamp line — UTC time, branch
+and commit — from `hooks/handoff.js stamp`. The automatic handoff at `Stop` is
+given the line, so it no longer depends on the model's sense of the date. A new
+`Questions for the user` section collects the decisions the next session has to
+ask about, so it asks them together at the start.
+
+Two hooks come with it. At startup and after `/clear`, one line says a handoff
+is waiting, and nothing when there is none; it skips resumed sessions, which
+replay old hook output. Before compaction, the summary is told to keep decisions
+and their reasons, what was ruled out, and each next step with its check.
+
+### 0.6.2
+
+**A handoff is dated and carries no secrets.** It tells the next session to
+re-check branches and files before acting, since they may have moved, and leaves
+out keys, passwords and personal data, since the file can end up committed.
+
+The session-start hint no longer lists design skills by name; most installs do
+not have them.
+
+### 0.6.1
+
+**A handoff says how to check each next step.** It listed what to do but not how
+to tell it had worked, so the fresh session had to work that out again. Both
+`/governor:handoff` and the automatic handoff at `Stop` now ask for it.
 
 ### 0.5.0
 
@@ -68,6 +152,41 @@ tokens, p90 163k, p99 321k).
 Token budget and burn-rate gate. `plugin-audit` and `find-plugin` skills.
 
 ## crew
+
+### 0.12.0
+
+**Every brief has the same shape.** `/crew:work` now writes each agent's brief
+as goal, context, done check, scope, and what to return, with a length cap.
+A brief it cannot fill in is a sign to search or plan first, or to ask. It
+passes on what the previous agent found rather than its whole report, and leaves
+its own verdict out of a `reviewer` brief, which would otherwise come back
+confirmed. The README documents the same shape for briefing by hand.
+
+### 0.11.1
+
+**Outside skills are optional.** Agents named skills crew does not ship and told
+the model to invoke them whether or not they were installed. Now each is used
+only if listed, and the ladder they leaned on is written out.
+
+`reviewer` checks the diff against what was asked, and `/crew:work` passes that
+along. `coder` reproduces a bug before fixing it.
+
+### 0.10.0
+
+**`db`, `docs` and `k8s` tools.** Three more Portal areas on the `portal` MCP
+server, each one tool with an `action`.
+
+- `db` — read-only Database Explorer: sources, tables, describe, rows, and
+  `query`. A query must be one `SELECT` / `WITH ... SELECT` (writes and `;`
+  chains are refused) and returns at most 200 rows, flagged when truncated.
+  Anything naming credential, vault, secret, GitHub-connection, device-approval or env-file tables is refused, since
+  Portal's own database is one of the sources.
+- `docs` — list / search, get, create and update documents. No delete, no AI
+  generation. Long content is cut on read.
+- `k8s` — read-only: clusters, namespaces, pods, deployments, events, pod logs
+  (max 500 lines). It never connects: with no cluster connected in Portal it says
+  so and stops. No secrets, configmaps, apply, scale, restart, exec or
+  port-forward.
 
 ### 0.9.1
 

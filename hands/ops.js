@@ -661,6 +661,11 @@ function selftest() {
 
 // ------------------------------------------------------------------- entry
 
+// profile.js reads projects the same way, so it borrows these. Required as a
+// module, this file stops here.
+module.exports = { detect, scan, repoRoot, packageManager, WORKSPACE_DIRS, SKIP_DIRS };
+if (require.main !== module) return;
+
 const argv = process.argv.slice(2);
 const [cmd] = argv;
 const positional = argv.slice(1).find((a) => !a.startsWith('--'));

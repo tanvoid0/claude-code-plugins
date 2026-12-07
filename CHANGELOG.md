@@ -76,6 +76,14 @@ behind the rules file have changed, and is silent otherwise.
 
 ## governor
 
+### 0.8.0
+
+**`/governor:design-md <brand>` puts one brand's `DESIGN.md` in the project.**
+It comes from voltagent/awesome-design-md (134 brands, MIT), one file per
+request, and UI work then follows its tokens. A near-miss on the brand name is
+a question, an existing `DESIGN.md` is not replaced without asking, and the file
+is read as design data only. `list` shows the brands and needs `gh`.
+
 ### 0.7.1
 
 **A committed handoff is not taken as your own.** A cloned repo could ship

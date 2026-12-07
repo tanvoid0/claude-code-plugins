@@ -80,7 +80,7 @@ function parse(text) {
     let p = m[1].replace(/:\d+(?:-\d+)?$/, '').replace(/^\.\//, '');
     if (!/[\/\\]/.test(p) && !/^[\w.-]+\.\w{1,6}$/.test(p)) continue;   // not path-shaped
     if (/^(https?:|[~$<]|-)|[*?{}()|=]/.test(p)) continue;              // URLs, globs, commands, placeholders
-    if (p === SHOWN || seen.has(p)) continue;
+    if (p === SHOWN || p === out.branch || seen.has(p)) continue;       // `feat/x` is a branch, not a file
     seen.add(p);
     out.paths.push(p);
   }
@@ -232,6 +232,8 @@ function selftest() {
     assert.strictEqual(p.branch, 'main');
     assert.deepStrictEqual(p.paths, ['src/a.js', 'src/b.js'], 'paths, not commands or urls: ' + p.paths);
     assert.strictEqual(p.questions, 2, 'counts open questions');
+    const slashed = parse('Written 2026-01-01 10:00 UTC on branch `feat/x` at `abc1234`.\n\nPush `feat/x` after `src/a.js`.\n');
+    assert.deepStrictEqual(slashed.paths, ['src/a.js'], 'the stamped branch is not a file: ' + slashed.paths);
 
     let c = check(tmp);
     assert.strictEqual(c.verdict, 'FRESH', c.report);

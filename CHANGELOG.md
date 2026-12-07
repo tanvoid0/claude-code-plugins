@@ -1,5 +1,18 @@
 # Changelog
 
+## hands
+
+### 0.6.0
+
+**It learns how a project is built and tested.** `/hands:learn` writes
+`.claude/rules/project.md` from what the repo declares and what has passed in
+past sessions, and shows you the diff first.
+
+Two hooks come with it. One notes whether each build command passed or failed,
+in `~/.claude/hands-state/`. The other says at session start when the sources
+behind the rules file have changed, and is silent otherwise.
+`HANDS_LEARN_OFF=1` turns both off.
+
 ## governor
 
 ### 0.7.0

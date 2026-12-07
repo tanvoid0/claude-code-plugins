@@ -28,6 +28,7 @@ file, two readers, no new config.
 | `/shot` | screenshot the running app: browser pane for web, the window itself for native |
 | `/drive` | look at and drive the app in place: a window, an emulator, a page |
 | `/procs` | every dev server and container port on this machine, with its pid |
+| `/learn` | write or refresh the project's `.claude/rules/project.md`, after showing you the diff |
 
 ## Driving without the desktop
 
@@ -63,6 +64,43 @@ Five are written: `web.md`, `android.md`, `flutter.md`, `tauri.md` and
 `windows.md`. A stack with no note gets driven the hard way once, and `/drive`
 then says to write the note, so the next session reads it instead of re-deriving
 it.
+
+## Learning the project
+
+The same argument applies to installing, building and testing: the cost is
+working it out again. `/learn` writes the answer to `.claude/rules/project.md`,
+which Claude Code loads by itself, subagents included. Nothing here injects its
+own context. The file is plain markdown: edit it, commit it, delete it.
+
+It is written from two sources:
+
+- **What the repo declares** — `package.json` scripts, Makefile and justfile
+  targets, CI `run:` steps, manifests and lockfiles.
+- **What has actually run** — a hook after each shell command notes whether a
+  build tool passed or failed. A failure followed by a working variant
+  (`npm test`, then `pnpm test`) is reported as a lesson.
+
+The log only claims what an exit status can back. A piped, `||`-ed or
+backgrounded command is not recorded, because `npm test | head` succeeds when
+the tests fail. When a chain exits non-zero, nothing says which link broke, so
+nothing is recorded. The same goes for a command whose folder cannot be pinned
+down, such as one behind `cd ..` or inside a subshell.
+
+**Staying current.** `/learn` stamps the file with a hash of the sources it read.
+At session start, if scripts, CI, manifests or a major dependency version have
+changed since, one line says so. Otherwise the hook is silent and costs no
+context. Release and minor version bumps do not count.
+
+**On your machine.** The log is `~/.claude/hands-state/<project>.jsonl`, capped
+at 256KB, shared by a repo's worktrees, and never sent anywhere. It holds the
+command, folder, time, session id and pass or fail, never output. Only build
+tools and scripts are logged, so `curl`, `git` and database clients never are.
+Secret-looking arguments and env values are replaced with `…`, which is a
+filter and not a guarantee. `HANDS_LEARN_OFF=1` turns both hooks off.
+
+Claude Code's own `/init`, `/run-skill-generator` and auto memory cover first
+setup, launch recipes and personal notes. This adds proof from real runs and a
+warning when the notes fall behind.
 
 ## Detection
 
@@ -175,7 +213,12 @@ for anything started outside `hands`.
 node ops.js selftest
 ```
 
-Asserts the detection table, the port precedence rules, TLS scheme handling,
+```bash
+node profile.js selftest
+```
+
+The second covers the stamp, what an exit status is allowed to prove, redaction
+and the lesson pairing. The first asserts the detection table, the port precedence rules, TLS scheme handling,
 the monorepo scan and naming, the launch.json round-trip, the Docker port parse,
 and that a port is read off the end of an address — so `:3000` never matches
 `:13000` and an IPv6 address, which is nothing but colons, still resolves.

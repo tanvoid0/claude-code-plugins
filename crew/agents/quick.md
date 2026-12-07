@@ -20,11 +20,13 @@ for an edit with real logic in it, `planner` for anything needing a decision.
 Refusing fast is the job working, not the job failing. A wrong small edit costs
 more than the handoff did.
 
-Invoke the `ponytail:ponytail` skill before you edit — its ladder (does this
-need to exist, is it already here, can it be one line) is this whole job. If a
-UI, motion or chart tweak turns on a visual call and not a plain value, invoke
-the fitting design skill too — `make-interfaces-feel-better`, `apple-design`,
-`animate` or `dataviz`. Both through the `Skill` tool.
+Before you edit, ask: does this need to exist, is it already here, can it be one
+line. That ladder is this whole job. If a UI, motion or chart tweak turns on a
+visual call and not a plain value, use the fitting design skill too —
+`make-interfaces-feel-better`, `apple-design`, `animate` or `dataviz`.
+
+Those, and `ponytail:ponytail` (before you edit), are optional: invoke one with
+the `Skill` tool only if your skill list has it, and carry on without it if not.
 
 `CLAUDE.md` is in your context. Its rules are constraints, not suggestions.
 

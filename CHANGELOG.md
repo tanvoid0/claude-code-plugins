@@ -2,6 +2,15 @@
 
 ## governor
 
+### 0.6.2
+
+**A handoff is dated and carries no secrets.** It tells the next session to
+re-check branches and files before acting, since they may have moved, and leaves
+out keys, passwords and personal data, since the file can end up committed.
+
+The session-start hint no longer lists design skills by name; most installs do
+not have them.
+
 ### 0.6.1
 
 **A handoff says how to check each next step.** It listed what to do but not how
@@ -74,6 +83,15 @@ tokens, p90 163k, p99 321k).
 Token budget and burn-rate gate. `plugin-audit` and `find-plugin` skills.
 
 ## crew
+
+### 0.11.1
+
+**Outside skills are optional.** Agents named skills crew does not ship and told
+the model to invoke them whether or not they were installed. Now each is used
+only if listed, and the ladder they leaned on is written out.
+
+`reviewer` checks the diff against what was asked, and `/crew:work` passes that
+along. `coder` reproduces a bug before fixing it.
 
 ### 0.10.0
 

@@ -20,6 +20,11 @@ supplies for commands and conventions. A project's own
 `.claude/agents/<name>.md` overrides the plugin file of the same name — put
 repo-specific rules there.
 
+Some bodies name skills crew does not ship (`ponytail`, `break-ui`,
+`make-interfaces-feel-better`, `emil-design-eng`, `apple-design`, `animate`). All
+are optional: an agent uses one when it is installed and works without it when
+not.
+
 ## Board
 
 The crew reports to Portal's task list, so you can see what is going on without

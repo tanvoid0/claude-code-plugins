@@ -21,7 +21,8 @@ running, tell the user in one line and stop.
    subsystems) before editing, `crew:coder` to build, `crew:reviewer` for
    anything with a branch or a loop. Skip stages the task does not need — a
    typo goes straight to `crew:quick`. Put `board task #<id>` in every brief so
-   each agent logs its own milestone.
+   each agent logs its own milestone. Give `crew:reviewer` what the task asks
+   for too: it checks the change against that.
 4. **Blocked on the developer** (a decision, access, credentials, an approval)
    → `update` with note `BLOCKED: <exactly what you need>` and assignee
    `owner`, tell the user the same in one line, and stop. Do not guess past it.

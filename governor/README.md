@@ -34,7 +34,8 @@ expensive session buys the first turn of a cheap one.
 
 At 300k of context, or once the budget is spent, a `Stop` hook fires **once**
 and asks for `.claude/handoff.md` — goal, state, files with paths, decisions and
-their reasons, next actions with a check for each, gotchas. The next session starts with
+their reasons, next actions with a check for each, gotchas, dated and with no
+secrets. The next session starts with
 `read .claude/handoff.md` and skips the archaeology. `/governor:handoff` does
 the same on demand, at any size.
 

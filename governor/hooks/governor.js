@@ -452,7 +452,8 @@ function stopVerdict(cfg, state, input) {
     `Before you finish: if any work is still outstanding, write a handoff to ` +
     `.claude/handoff.md — goal, what is done, what is left and how to check each ` +
     `item, the files that matter with paths, decisions already made and why, and ` +
-    `anything that bit you. Write it ` +
+    `anything that bit you. Date it, tell the reader to re-check branches and files ` +
+    `before acting, and leave secrets and personal data out. Write it ` +
     `for someone with no memory of this conversation. Then tell the user in one line ` +
     `that it is there, and that a fresh session starting with "read .claude/handoff.md" ` +
     `picks up where this left off at a fraction of the cost. If nothing is outstanding, ` +

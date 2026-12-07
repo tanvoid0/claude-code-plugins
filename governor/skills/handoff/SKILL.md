@@ -15,6 +15,8 @@ reads costs more than it saves.
 ```markdown
 # Handoff — <one-line goal>
 
+Written <date and time>. True then: check branches, files and PRs before acting.
+
 ## State
 <2-4 lines: what works now, what is half-done, what is untouched>
 
@@ -45,6 +47,8 @@ Rules that make it worth its tokens:
 - **Every next step gets a check.** Otherwise the next session has to work out
   what "done" looks like. If there is no way to check one, say that.
 - **Say what was ruled out.** Otherwise the next session tries it again.
+- **No secrets.** Leave out keys, tokens, passwords and personal data; say where
+  they live instead. This file can end up committed.
 - **Do not summarise the conversation.** Nobody needs the narrative, only the
   position.
 

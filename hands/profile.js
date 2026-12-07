@@ -135,9 +135,10 @@ function redact(s) {
     // To the last `@`: a password may itself hold `@` or `/`.
     .replace(/\b([a-z][\w+.-]*:\/\/)\S*@/gi, '$1…@')
     // The flag has to end in the word, so `--passWithNoTests` is left alone.
-    .replace(/(--?[\w-]*(?:pass|password|passwd|passphrase|pwd|pw|token|secret|key|auth|credentials?)(?:=|\s+(?!-)))("[^"]*"|'[^']*'|\S+)/gi, '$1…')
+    .replace(/(--?[\w.-]*(?:pass|password|passwd|passphrase|pwd|pw|token|secret|key|auth|credentials?)(?:=|\s+(?!-)))("[^"]*"|'[^']*'|\S+)/gi, '$1…')
     .replace(/\b([\w-]*(?:token|secret|key|auth|authorization|password|cookie):\s+)[^"'…]+/gi, '$1…')
-    .replace(/\b(\w*(?:token|secret|passw(?:or)?d|pwd|key|auth|dsn)\w*=)("[^"]*"|'[^']*'|[^\s…]+)/gi, '$1…')
+    // `pass` only where no letter follows: DB_PASS and PASSPHRASE, not passWithNoTests.
+    .replace(/\b(\w*(?:token|secret|passw(?:or)?d|pass(?:phrase)?(?![a-z])|pwd|key|auth|dsn)\w*=)("[^"]*"|'[^']*'|[^\s…]+)/gi, '$1…')
     .replace(/((?:^|\s)(?:-e|--env|--build-arg)[= ]\w+=)("[^"]*"|'[^']*'|\S+)/g, '$1…')
     .replace(/\b(bearer|basic)\s+[\w.~+/=-]+/gi, '$1 …')
     .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza|eyJ)[\w.-]{8,}/g, '…')
@@ -191,11 +192,16 @@ function split(cmd) {
     } else if (c === '"' || c === "'") {
       quote = c;
       cur += c;
-    } else if (c === '(' || c === '{') {
+    } else if (c === '#' && (i === 0 || /[\s;&|]/.test(cmd[i - 1]))) {
+      // A comment: nothing up to the newline ran.
+      while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++;
+    } else if (c === '(' || c === '{' || two === '<#') {
       return null;
     } else if (two === '&&' || two === '||') {
       cut(two);
       i++;
+    } else if (c === '\n' && !cur.trim() && ['&&', '||', '|'].includes(parts[parts.length - 1]?.op)) {
+      // The line ended on an operator, so the statement carries on.
     } else if (c === '|' || c === ';' || c === '\n') {
       cut(c);
     } else if (c === '&' && cmd[i - 1] !== '>' && cmd[i + 1] !== '>') {
@@ -503,6 +509,9 @@ function selftest() {
   assert.deepStrictEqual(cmds('pnpm build > out.log 2>&1'), ['pnpm build']);
   assert.deepStrictEqual(cmds('pnpm test | head -5'), [], 'a pipe reports the last command, not the test');
   assert.deepStrictEqual(cmds('pnpm test || true'), []);
+  assert.deepStrictEqual(cmds('pnpm test ||\n pnpm build'), [], 'the build may never have run');
+  assert.deepStrictEqual(cmds('pnpm test |\n head -5'), []);
+  assert.deepStrictEqual(cmds('pnpm i &&\n pnpm build'), ['pnpm i', 'pnpm build']);
   assert.deepStrictEqual(cmds('pnpm dev &'), []);
   assert.deepStrictEqual(cmds('pnpm test; echo $?'), []);
   assert.deepStrictEqual(cmds('ls | head; pnpm test'), ['pnpm test']);
@@ -515,6 +524,11 @@ function selftest() {
   assert.deepStrictEqual(cmds('./scripts/build.sh'), ['./scripts/build.sh']);
   assert.deepStrictEqual(cmds('bash scripts/build.sh'), ['bash scripts/build.sh']);
   assert.deepStrictEqual(cmds('node hands/ops.js selftest'), ['node hands/ops.js selftest']);
+  for (const c of ['true # ; npm test', 'true ;# && npm test', '# npm test', '<# ; npm test #>']) {
+    assert.deepStrictEqual(cmds(c), [], `a commented-out command did not run: ${c}`);
+  }
+  assert.deepStrictEqual(cmds("pnpm i # it's fine\npnpm test # again"), ['pnpm test'], 'a comment ends at the newline');
+  assert.deepStrictEqual(cmds('pytest -k "a #b" x#y'), ['pytest -k "a #b" x#y'], 'quoted or mid-word # is no comment');
 
   // cd moves the record to where the command really ran.
   const moved = outcomes('cd apps/web && pnpm test', root, false);
@@ -548,6 +562,8 @@ function selftest() {
     `npm run d -- --pass ${secret}`, `node seed.js --passphrase ${secret}`, `cargo run -- --key ${secret}`,
     `npm run x -- --pw=${secret}`, `npm test -- --header "X-Api-Key: ${secret}"`,
     `node m.js --url postgres://admin:pa/${secret}@db/x`, `node m.js postgres://u:p@${secret}@h/x`,
+    `mvn deploy -Dgpg.passphrase=${secret}`, `make deploy DB_PASS=${secret}`, `npm run seed SMTP_PASS=${secret}`,
+    `node x.js --db.password ${secret}`,
 'npm run x -- a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6']) {
     const [out] = cmds(c);
     assert.ok(out && out.includes('…'), `redacted: ${c} -> ${out}`);
@@ -555,7 +571,8 @@ function selftest() {
   }
   assert.deepStrictEqual(cmds('CI=true pnpm test'), ['CI=true pnpm test'], 'a harmless value is the lesson');
   assert.deepStrictEqual(cmds('npm i left-pad@1.3.0'), ['npm i left-pad@1.3.0'], 'a version is not an email');
-  for (const c of ['jest --passWithNoTests src', 'cargo test -p core', 'npm run x -- --no-auth --watch', 'npm run auth:test']) {
+  for (const c of ['jest --passWithNoTests src', 'jest --passWithNoTests=true', 'cargo test -p core',
+    'npm run x -- --no-auth --watch', 'npm run auth:test']) {
     assert.deepStrictEqual(cmds(c), [c], 'left as typed');
   }
 

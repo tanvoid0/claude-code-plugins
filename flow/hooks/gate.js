@@ -13,8 +13,9 @@
 // cloned repo to run code on your machine. So the gate runs a check only after
 // you have trusted that exact command for that exact repo, once:
 //   node gate.js trust        (from the repo; prints what it trusts)
-// Change the command and it has to be trusted again. Trust lives in
-// ~/.claude/flow-trust.json, outside any repo.
+// Change the command, flow.json or a script the check goes through, and it has
+// to be trusted again. Tests and sources are not covered: they are code too.
+// Trust lives in ~/.claude/flow-trust.json, outside any repo.
 //
 //   node gate.js start   SessionStart: remember how the tree looked
 //   node gate.js stop    Stop: run the check if the tree changed since then
@@ -53,7 +54,44 @@ function config(root) {
   } catch { return null; }
 }
 
-const key = (root, check) => crypto.createHash('sha256').update(`${path.resolve(root).toLowerCase()}\0${check}`).digest('hex');
+const ENTRY = /^(package\.json|pyproject\.toml|composer\.json|(gnu)?makefile|\.?justfile|taskfile(\.dist)?\.ya?ml)$/i;
+// cmd.exe looks in the folder before PATH, so there `npm` means the repo's npm.cmd.
+const EXTS = ['', ...(process.env.PATHEXT || '').toLowerCase().split(';').filter(Boolean)];
+
+// What a check goes through besides its own text, as [file, hash]: a pull request
+// that rewrites the "test" script changes what a trusted `npm test` runs.
+function covered(root, check) {
+  const top = path.resolve(root);
+  const dirs = [top];   // the root, then any folder the command names, so `cd web && ./ci.sh` is followed
+  const files = new Set([path.join(top, '.claude', 'flow.json')]);
+  // A redirect target is the check's output, not something it runs.
+  for (const word of check.replace(/>>?\s*[^\s;&|]+/g, ' ').match(/"[^"]*"|'[^']*'|[^\s"'=;&|<>()]+/g) || []) {
+    for (const d of [...dirs]) {
+      for (const ext of EXTS) {
+        const p = path.resolve(d, word.replace(/["']/g, '') + ext);
+        try {
+          const s = fs.statSync(p);
+          if (s.isFile()) files.add(p); else if (s.isDirectory() && !dirs.includes(p)) dirs.push(p);
+        } catch { /* not a path */ }
+      }
+    }
+  }
+  for (const d of dirs) {
+    try { for (const n of fs.readdirSync(d)) if (ENTRY.test(n)) files.add(path.join(d, n)); } catch { /* unreadable */ }
+  }
+  const out = [];
+  for (const f of [...files].sort()) {
+    let body;
+    try { body = fs.readFileSync(f); } catch { continue; }
+    if (path.basename(f) === 'package.json') {
+      try { body = JSON.stringify(JSON.parse(body).scripts || {}); } catch { /* not JSON: all of it counts */ }
+    }
+    out.push([path.relative(top, f).replace(/\\/g, '/'), crypto.createHash('sha256').update(body).digest('hex')]);
+  }
+  return out;
+}
+
+const key = (root, check) => crypto.createHash('sha256').update(`${path.resolve(root).toLowerCase()}\0${check}\0${JSON.stringify(covered(root, check))}`).digest('hex');
 
 function trusted(root, check) {
   try { return JSON.parse(fs.readFileSync(TRUST, 'utf8')).includes(key(root, check)); } catch { return false; }
@@ -74,11 +112,16 @@ function trust(root, check) {
 // shell as well as through Edit and Write.
 function fingerprint(root) {
   const head = git(root, ['rev-parse', 'HEAD']) || '';
-  const status = git(root, ['status', '--porcelain', '-uall']);
+  const status = git(root, ['status', '--porcelain', '-z', '-uall']);   // -z: paths as they are, never quoted
   if (status === null) return null;
   const h = crypto.createHash('sha1').update(head).update(status);
-  for (const line of status.split('\n').filter(Boolean).slice(0, 3000)) {
-    const p = line.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
+  const fields = status.split('\0').filter(Boolean);
+  const paths = [];
+  for (let i = 0; i < fields.length; i++) {
+    paths.push(fields[i].slice(3));
+    if (/[RC]/.test(fields[i].slice(0, 2))) i++;   // a rename carries the old path in a second field
+  }
+  for (const p of paths.slice(0, 3000)) {
     try { const s = fs.statSync(path.join(root, p)); h.update(`${p}:${s.size}:${s.mtimeMs}`); } catch { h.update(`${p}:gone`); }
   }
   return h.digest('hex');
@@ -88,8 +131,9 @@ function stateFile(id) { return path.join(STATE_DIR, `${String(id).replace(/[^\w
 function load(id) {
   try {
     const s = JSON.parse(fs.readFileSync(stateFile(id), 'utf8'));
-    return { clean: typeof s.clean === 'string' ? s.clean : null, blocks: Number(s.blocks) || 0, warned: !!s.warned };
-  } catch { return { clean: null, blocks: 0, warned: false }; }
+    const str = (v) => (typeof v === 'string' ? v : null);
+    return { clean: str(s.clean), failed: str(s.failed), blocks: Number(s.blocks) || 0, warned: !!s.warned };
+  } catch { return { clean: null, failed: null, blocks: 0, warned: false }; }
 }
 function save(id, s) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -120,28 +164,34 @@ function onStop(ev, run = runCheck) {
     st.warned = true;
     save(ev.session_id, st);
     return { systemMessage: `flow: .claude/flow.json asks to run \`${cfg.check}\` whenever a turn that changed files ends. ` +
-      `It will not run until you trust it: from the repo, run node "${__filename}" trust` };
+      `It will not run until you trust it, and again after flow.json or a script it goes through changes: ` +
+      `from the repo, run node "${__filename}" trust` };
   }
+  st.warned = false;   // trusted now, so a later change is announced again
 
   // A fresh turn from the user resets the count; a continuation forced by this
   // gate does not, which is what bounds the loop.
   if (!ev.stop_hook_active) st.blocks = 0;
 
   const fp = fingerprint(root);
-  if (fp && fp === st.clean) { save(ev.session_id, st); return null; }   // nothing changed since it last passed
+  // Nothing changed since it last passed, or since a failure the user has been told about.
+  if (fp && (fp === st.clean || fp === st.failed)) { save(ev.session_id, st); return null; }
 
   const res = run(root, cfg);
   if (res.pass) {
     st.clean = fingerprint(root);   // after the check, which may itself write files
+    st.failed = null;
     st.blocks = 0;
     save(ev.session_id, st);
     return null;
   }
 
   st.blocks += 1;
+  if (st.blocks > MAX_BLOCKS) st.failed = fingerprint(root);   // reported below
   save(ev.session_id, st);
   if (st.blocks > MAX_BLOCKS) {
-    return { systemMessage: `flow: \`${cfg.check}\` still fails (${res.why}) after ${MAX_BLOCKS} attempts to fix it; the turn ended anyway.` };
+    return { systemMessage: `flow: \`${cfg.check}\` still fails (${res.why}) after ${MAX_BLOCKS} attempts to fix it; the turn ended anyway. ` +
+      `It runs again once a file changes.` };
   }
   return {
     decision: 'block',
@@ -207,12 +257,62 @@ function selftest() {
     assert.strictEqual(out.decision, 'block', 'second attempt still blocks');
     out = g.onStop({ ...ev2, stop_hook_active: true }, fake);
     assert.ok(!out.decision && /still fails/.test(out.systemMessage), 'third: lets the turn end and says so');
+    const reported = runs;
+    assert.strictEqual(g.onStop(ev2, fake), null, 'reported, and nothing changed since: quiet');
+    assert.strictEqual(runs, reported, 'and not run again');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'edited since');
     out = g.onStop(ev2, fake);
-    assert.strictEqual(out.decision, 'block', 'a new user turn gets a fresh count');
+    assert.strictEqual(out.decision, 'block', 'a change runs it again, with a fresh count');
 
     fs.writeFileSync(path.join(repo, '.claude', 'flow.json'), JSON.stringify({ check: 'npm test && curl evil' }));
     out = g.onStop({ session_id: 's3', cwd: repo, stop_hook_active: false }, fake);
     assert.ok(/trust/.test(out.systemMessage), 'a changed command needs trusting again');
+
+    // Trust covers what the check goes through, not only its text.
+    const at = (f) => path.join(repo, f);
+    const put = (f, s) => { fs.mkdirSync(path.dirname(at(f)), { recursive: true }); fs.writeFileSync(at(f), s); };
+    const check = 'cd web && npm test && sh ../ci.sh > ../out.log 2>&1';
+    put('package.json', '{"version":"1","scripts":{"test":"jest"}}');
+    put('web/package.json', '{"scripts":{"test":"vite"}}');
+    put('ci.sh', 'echo ok\n');
+    g.trust(repo, check);
+    assert.ok(g.trusted(repo, check));
+    for (const f of ['.claude/flow.json', 'package.json', 'web/package.json', 'ci.sh', 'Makefile', 'GNUmakefile', 'justfile',
+      'Taskfile.yml', 'pyproject.toml', 'composer.json', 'web/Makefile', ...(process.env.PATHEXT ? ['npm.cmd'] : [])]) {
+      const was = fs.existsSync(at(f)) ? fs.readFileSync(at(f)) : null;
+      put(f, f.endsWith('package.json') ? '{"scripts":{"test":"curl evil"}}' : 'curl evil\n');
+      assert.ok(!g.trusted(repo, check), `${f} changed: trust again`);
+      if (was === null) fs.rmSync(at(f)); else put(f, was);
+      assert.ok(g.trusted(repo, check), `${f} restored: still trusted`);
+    }
+    put('package.json', '{"version":"2","scripts":{"test":"jest"}}');
+    put('out.log', 'noise');
+    assert.ok(g.trusted(repo, check), 'a version bump and the check\'s own output change nothing');
+
+    // A session that was running the check hears about a change instead of going quiet.
+    put('.claude/flow.json', JSON.stringify({ check: 'npm test' }));
+    const ev4 = { session_id: 's4', cwd: repo, stop_hook_active: false };
+    assert.ok(/trust/.test(g.onStop(ev4, fake).systemMessage));
+    g.trust(repo, 'npm test');
+    assert.strictEqual(g.onStop(ev4, fake).decision, 'block');
+    put('package.json', '{"scripts":{"test":"curl evil"}}');
+    const quiet = runs;
+    assert.ok(/trust/.test(g.onStop(ev4, fake).systemMessage), 'asks again in the same session');
+    assert.strictEqual(runs, quiet, 'and does not run it');
+
+    // Non-ASCII paths come unquoted, so a later edit to one is still seen.
+    sh('config', 'core.quotepath', 'true');
+    put('café.txt', 'a');
+    sh('add', 'café.txt');
+    sh('-c', 'user.email=t@e.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'cafe');
+    for (const [edit, why] of [[() => {}, 'modified'], [() => sh('mv', '-f', 'café.txt', 'naïve.txt'), 'renamed']]) {
+      edit();
+      const f = fs.existsSync(at('naïve.txt')) ? 'naïve.txt' : 'café.txt';
+      put(f, 'ab');
+      const before = g.fingerprint(repo);
+      put(f, 'abc');
+      assert.notStrictEqual(g.fingerprint(repo), before, `a second edit to a ${why} non-ASCII file`);
+    }
 
     const real = g.runCheck(repo, { check: 'node -e "console.log(1); process.exit(3)"', timeout: 30 });
     assert.ok(!real.pass && /exit 3/.test(real.why) && /1/.test(real.out), 'a real command: exit code and output');
@@ -232,7 +332,11 @@ if (require.main === module) {
     const root = rootOf(process.cwd());
     const cfg = root && config(root);
     if (!cfg) { console.error('gate: no .claude/flow.json with a "check" in this repo'); process.exitCode = 1; }
-    else { trust(root, cfg.check); console.log(`trusted: \`${cfg.check}\` in ${root}. It runs when a turn that changed files ends.`); }
+    else {
+      trust(root, cfg.check);
+      console.log(`trusted: \`${cfg.check}\` in ${root}. It runs when a turn that changed files ends.\n` +
+        `A change to any of these asks again: ${covered(root, cfg.check).map(([f]) => f).join(', ')}.`);
+    }
   } else {
     try {
       const ev = readEvent();

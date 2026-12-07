@@ -2,6 +2,25 @@
 
 ## flow
 
+### 0.2.1
+
+**`/flow:merge` no longer deletes what git cannot bring back.** A detached
+worktree is now a question, and is refused while its commit is on no branch. Any
+ignored file blocks removing a worktree, not only `.env` and keys, unless it sits
+in a build or dependency folder; `--allow-ignored` goes with a yes from you, after
+the file names. With no base branch to be found, it asks for `--base` instead of
+using whatever is checked out. A pull request counts as landed only if it was
+merged into the base.
+
+**Trusting a check now covers what it runs through.** A pull request that changed
+the `test` script ran under the old trust. `flow.json`, `package.json` scripts,
+Makefiles and the like, and files the command names are part of it now, so each
+repo has to be trusted once more. Tests and sources are still code you check out:
+the README says how to switch the gate off first.
+
+A check that failed and was reported is not run again until a file changes, and
+edits to files with non-ASCII names are no longer missed.
+
 ### 0.2.0
 
 **A turn that changed files ends with a passing check, or says why not.** Put
@@ -38,6 +57,12 @@ the base.
 
 ## hands
 
+### 0.6.1
+
+**The command log keeps less than it should not.** `-Dgpg.passphrase=`,
+`DB_PASS=` and `--db.password` are masked. A command after a `#` is no longer
+recorded as having passed.
+
 ### 0.6.0
 
 **It learns how a project is built and tested.** `/hands:learn` writes
@@ -50,6 +75,15 @@ behind the rules file have changed, and is silent otherwise.
 `HANDS_LEARN_OFF=1` turns both off.
 
 ## governor
+
+### 0.7.1
+
+**A committed handoff is not taken as your own.** A cloned repo could ship
+`.claude/handoff.md` and have its `Next` list worked. When git tracks the file,
+the startup line and the check say so, and `/governor:continue` shows it and asks
+before acting. The skill no longer starts just because a handoff is waiting.
+
+Edits to files with non-ASCII names now count as changes since the handoff.
 
 ### 0.7.0
 

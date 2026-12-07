@@ -146,7 +146,9 @@ what is in progress and what broke, across every project.
 `/flow:spec` asks every question a task needs in one batch before work starts,
 and writes down the check that proves it done. An opt-in `Stop` hook runs that
 check whenever a turn changed files, and sends a failure back before the turn
-ends. It runs only a command you have trusted for that repo yourself.
+ends. It runs only a command you have trusted for that repo yourself, and asks
+again when the scripts it goes through change. Tests and sources are code too,
+so switch it off before checking out code you do not trust.
 
 Agents leave branches and worktrees behind, and Claude Code has no step that
 merges them back. `/flow:merge` surveys uncommitted files, stashes, branches and
@@ -156,8 +158,9 @@ result.
 
 Squash and rebase merges count as landed, which `git branch -d` misses. Only the
 script deletes, and it re-checks each item first. It never touches a dirty,
-locked or in-use worktree, one holding a `.env`, or a branch with commits that
-are not in the base.
+locked or in-use worktree, a detached one whose commits are on no branch, or a
+branch with commits that are not in the base. A worktree holding ignored files
+outside build and dependency folders goes only if you say so.
 
 ```bash
 claude plugin install flow@tanvoid0

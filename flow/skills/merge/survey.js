@@ -27,14 +27,14 @@ const PROBE_ENV = {
   // commit-tree needs an identity; the probe commit is never referenced and git gc drops it.
   GIT_AUTHOR_NAME: 'flow', GIT_AUTHOR_EMAIL: 'flow@invalid', GIT_COMMITTER_NAME: 'flow', GIT_COMMITTER_EMAIL: 'flow@invalid',
 };
-// Gitignored files that `git worktree remove` would take with it and that
-// nobody can get back from git: env files and keys.
-const PRECIOUS = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx|keystore|jks)|[^/]*\.local(\.[^/]*)?|secrets?(\.[^/]*)?)$/i;
+// `git worktree remove` takes ignored files with it, and git cannot bring them
+// back. Only what sits in a folder a build or install fills again may go unasked.
+const REBUILDABLE = /(^|\/)(node_modules|dist|build|target|\.venv|venv|__pycache__|\.next|coverage|\.turbo|\.dart_tool|\.pytest_cache|\.mypy_cache)\//;
 
 function run(cwd, args, opts = {}) {
   try {
     return execFileSync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8', timeout: opts.timeout || 15000, maxBuffer: 8 << 20,
+      encoding: 'utf8', timeout: opts.timeout || 15000, maxBuffer: opts.maxBuffer || 8 << 20,
       stdio: ['ignore', 'pipe', 'pipe'], env: opts.env ? { ...process.env, ...opts.env } : process.env,
     }).replace(/\s+$/, '');
   } catch (e) {
@@ -58,7 +58,9 @@ function baseOf(top, wanted) {
   for (const b of [name, 'main', 'master', 'trunk', 'develop'].filter(Boolean)) {
     if (ok(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])) return b;
   }
-  return run(top, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  // Never HEAD: whatever happens to be checked out would count as the base, and
+  // branches merged only into that would be deleted.
+  throw new Error('no base branch found (no origin/HEAD, main, master, trunk or develop): pass --base <branch>');
 }
 
 function worktrees(top) {
@@ -68,7 +70,7 @@ function worktrees(top) {
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) { cur = { path: line.slice(9), branch: null, head: null, locked: false, prunable: false, detached: false, bare: false }; list.push(cur); }
     else if (!cur) continue;
-    else if (line.startsWith('HEAD ')) cur.head = line.slice(5, 12);
+    else if (line.startsWith('HEAD ')) cur.head = line.slice(5);
     else if (line.startsWith('branch ')) cur.branch = line.slice(7).replace(/^refs\/heads\//, '');
     else if (line === 'detached') cur.detached = true;
     else if (line === 'bare') cur.bare = true;
@@ -92,9 +94,16 @@ function dirtyOf(dir) {
 }
 
 function preciousIgnored(dir) {
-  const s = run(dir, ['ls-files', '--others', '--ignored', '--exclude-standard']) || '';
-  return s.split('\n').filter((f) => f && !/(^|\/)node_modules\//.test(f) && PRECIOUS.test(f));
+  const s = run(dir, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard'], { maxBuffer: 64 << 20, timeout: 60000 });
+  if (s === null) return ['(ignored files could not be listed)'];   // unknown is not empty
+  return s.split('\0').filter((f) => f && !REBUILDABLE.test(f));
 }
+
+const named = (files, n) => files.slice(0, n).join(', ') + (files.length > n ? ` and ${files.length - n} more` : '');
+
+// Reachable from a local or remote branch? If not, removing the worktree that
+// has it checked out loses it.
+const onBranch = (top, sha) => !!run(top, ['for-each-ref', '--count=1', '--contains', sha, 'refs/heads', 'refs/remotes']);
 
 // The base to measure against: the local branch, and its remote-tracking
 // branch when there is one, since a branch merged by a pull request is in the
@@ -127,11 +136,16 @@ function landed(top, ref, bases) {
   return null;
 }
 
-function pulls(top) {
+function ghCli(top, args) {
+  return execFileSync('gh', args, { cwd: top, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+// A PR merged into some other branch (a stack, a release line) has not landed in base.
+const prLanded = (pr, tip, base) => !!pr && pr.state === 'MERGED' && pr.headRefOid === tip && pr.baseRefName === base.replace(/^origin\//, '');
+
+function pulls(top, gh = ghCli) {
   try {
-    const out = execFileSync('gh', ['pr', 'list', '--state', 'all', '--limit', '200', '--json', 'number,headRefName,headRefOid,state'], {
-      cwd: top, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    const out = gh(top, ['pr', 'list', '--state', 'all', '--limit', '200', '--json', 'number,headRefName,baseRefName,headRefOid,state']);
     const map = new Map();
     for (const p of JSON.parse(out)) {
       const prev = map.get(p.headRefName);
@@ -151,7 +165,7 @@ function survey(cwd, opts = {}) {
   const mainTree = trees.find((w) => w.main) || { path: top };
   const base = baseOf(mainTree.path, opts.base);
   const bases = baseRefs(top, base);
-  const prs = opts.gh === false ? null : pulls(top);
+  const prs = opts.gh === false ? null : pulls(top, opts.gh);
   const here = norm(top);
 
   const r = { top: mainTree.path, here: top, base, bases, gh: !!prs, worktrees: [], branches: [], stashes: [], baseState: {} };
@@ -186,7 +200,7 @@ function survey(cwd, opts = {}) {
     const pr = prs && prs.get(name);
     const tip = run(top, ['rev-parse', name]);
     let state = ahead === 0 ? 'merged' : landed(top, name, bases) || 'unmerged';
-    if (state === 'unmerged' && pr && pr.state === 'MERGED' && pr.headRefOid === tip) state = 'pr-merged';
+    if (state === 'unmerged' && prLanded(pr, tip, base)) state = 'pr-merged';
     r.branches.push({
       name, ahead, behind, when, state,
       upstream: upstream || null, gone: /gone/.test(track || ''), unpushed,
@@ -220,7 +234,8 @@ function propose(r) {
     if (tree && !tree.action) tree.action = done ? 'remove' : 'keep with branch';
   }
   for (const w of r.worktrees) {
-    if (w.action === null) w.action = w.detached ? (w.dirty && w.dirty.total ? 'ask: uncommitted changes' : 'remove') : 'keep';
+    // A detached HEAD may be all that holds its commits, so removing it is the user's call.
+    if (w.action === null) w.action = w.detached ? 'ask: detached HEAD' : 'keep';
   }
 }
 
@@ -271,8 +286,8 @@ function format(r) {
   if (others.length) {
     out.push('', 'worktrees:');
     for (const x of others) {
-      const facts = [x.branch || `detached at ${x.head}`, x.exists ? dirtyText(x.dirty) : 'directory missing',
-        x.locked && 'locked', x.precious.length && `ignored: ${x.precious.slice(0, 3).join(', ')}${x.precious.length > 3 ? '…' : ''}`]
+      const facts = [x.branch || `detached at ${x.head.slice(0, 7)}`, x.exists ? dirtyText(x.dirty) : 'directory missing',
+        x.locked && 'locked', x.precious.length && `ignored: ${named(x.precious, 3)}`]
         .filter(Boolean).join(', ');
       out.push(`  ${rel(r, x.path)}  ${facts} → ${x.action}`);
     }
@@ -288,6 +303,8 @@ function tidy(cwd, opts) {
   if (!top) throw new Error('not inside a git repository');
   const results = [];
   const here = norm(process.cwd());
+  // Before anything is removed: a missing base stops the whole call, not half of it.
+  const base = opts.branches.length ? baseOf(top, opts.base) : null;
 
   for (const want of opts.worktrees) {
     const trees = worktrees(top);
@@ -297,27 +314,32 @@ function tidy(cwd, opts) {
     if (w.main) { say('refused, it is the main checkout'); continue; }
     if (w.locked) { say('refused, locked (an agent or another session may be using it)'); continue; }
     if (here === norm(w.path) || here.startsWith(norm(w.path) + '/')) { say('refused, this process is running inside it'); continue; }
+    if (w.detached && !onBranch(top, w.head)) { say(`refused, detached at ${w.head.slice(0, 7)}, which is on no branch (git branch <name> ${w.head.slice(0, 7)} keeps it)`); continue; }
     if (fs.existsSync(w.path)) {
       const d = dirtyOf(w.path);
       if (!d || d.total) { say(`refused, ${dirtyText(d)}: commit, stash or discard first`); continue; }
       const p = preciousIgnored(w.path);
-      if (p.length && !opts.allowIgnored) { say(`refused, holds ignored files git cannot restore: ${p.slice(0, 5).join(', ')} (copy them out, or pass --allow-ignored)`); continue; }
+      if (p.length && !opts.allowIgnored) { say(`refused, holds ignored files git cannot restore: ${named(p, 20)} (copy them out, or pass --allow-ignored)`); continue; }
     }
     try { run(top, ['worktree', 'remove', w.path], { loud: true }); say('removed'); }   // never --force
     catch (e) { say(`git refused: ${e.message.split('\n')[0]}`); }
   }
 
   if (opts.prune) {
-    const before = worktrees(top).filter((t) => t.prunable || !fs.existsSync(t.path)).length;
-    run(top, ['worktree', 'prune']);
-    results.push(`prune: ${before} stale worktree entr${before === 1 ? 'y' : 'ies'} removed`);
+    const stale = worktrees(top).filter((t) => t.prunable || !fs.existsSync(t.path));
+    // prune takes every stale entry at once, so one holding unreferenced commits stops it.
+    const lost = stale.find((t) => !t.locked && t.detached && !onBranch(top, t.head));
+    if (lost) results.push(`prune: refused, ${lost.path} was detached at ${lost.head.slice(0, 7)}, which is on no branch (git branch <name> ${lost.head.slice(0, 7)} keeps it)`);
+    else {
+      run(top, ['worktree', 'prune']);
+      results.push(`prune: ${stale.length} stale worktree entr${stale.length === 1 ? 'y' : 'ies'} removed`);
+    }
   }
 
   if (opts.branches.length) {
     const trees = worktrees(top);
-    const base = baseOf(trees[0].path, opts.base);
     const bases = baseRefs(top, base);
-    const prs = opts.gh === false ? null : pulls(top);
+    const prs = opts.gh === false ? null : pulls(top, opts.gh);
     for (const name of opts.branches) {
       const say = (msg) => results.push(`branch ${name}: ${msg}`);
       if (!ok(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])) { say('refused, no such local branch'); continue; }
@@ -327,7 +349,7 @@ function tidy(cwd, opts) {
       const tip = run(top, ['rev-parse', name]);
       let how = landed(top, name, bases);
       const pr = prs && prs.get(name);
-      if (!how && pr && pr.state === 'MERGED' && pr.headRefOid === tip) how = `merged as PR #${pr.number}`;
+      if (!how && prLanded(pr, tip, base)) how = `merged as PR #${pr.number}`;
       if (!how) { say(`refused, has commits that are not in ${base}`); continue; }
       // -D only here, after the check above: git's own -d misses squash merges
       // and compares with HEAD rather than the base.
@@ -346,15 +368,16 @@ function selftest() {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'flow-survey-')));
   const repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
-  const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore', env: { ...process.env, ...PROBE_ENV } });
-  const put = (f, s, dir = repo) => fs.writeFileSync(path.join(dir, f), s);
+  const gitIn = (dir) => (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'ignore', env: { ...process.env, ...PROBE_ENV } });
+  const g = gitIn(repo);
+  const put = (f, s, dir = repo) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), s); };
   const commit = (f, s, msg) => { put(f, s); g('add', f); g('commit', '-qm', msg); };
   const find = (r, n) => r.branches.find((b) => b.name === n);
 
   try {
     g('init', '-q', '-b', 'main');
     g('config', 'commit.gpgsign', 'false');
-    commit('.gitignore', '.env\nnode_modules/\n', 'ignore');
+    commit('.gitignore', '.env\nnode_modules/\ndist/\n*.sqlite\n', 'ignore');
     commit('a.txt', 'a\n', 'one');
 
     g('checkout', '-qb', 'merged');  commit('m.txt', 'm\n', 'merged work');
@@ -426,6 +449,60 @@ function selftest() {
     fs.rmSync(wtLocked, { recursive: true, force: true });
     assert.strictEqual(survey(repo, { gh: false }).worktrees.find((w) => norm(w.path) === norm(wtLocked)).action, 'prune');
     assert.ok(/prune: 1 stale/.test(tidy(repo, { worktrees: [], branches: [], prune: true, gh: false }).join('')));
+
+    const drop = (p, o) => tidy(repo, { worktrees: p ? [p] : [], branches: [], gh: false, ...o }).join('');
+    const actionOf = (p) => survey(repo, { gh: false }).worktrees.find((w) => norm(w.path) === norm(p)).action;
+
+    // Any ignored file blocks removal, whatever its name. Installs and builds do not.
+    const wtData = path.join(tmp, 'wt-data');
+    g('worktree', 'add', '-q', '-b', 'wt-data', wtData);
+    put('data.sqlite', 'rows\n', wtData);
+    put('web/node_modules/café.js', '\n', wtData);
+    put('web/dist/app.js', '\n', wtData);
+    assert.ok(/ignored/.test(actionOf(wtData)));
+    assert.ok(/wt-data: refused, holds ignored files git cannot restore: data\.sqlite \(/.test(drop(wtData)), 'the blocking file is named');
+    fs.rmSync(path.join(wtData, 'data.sqlite'));
+    assert.ok(/wt-data: removed/.test(drop(wtData)), 'rebuildable folders do not block, at any depth');
+
+    // A detached worktree may be all that holds its commits.
+    const wtLoose = path.join(tmp, 'wt-loose');
+    g('worktree', 'add', '-q', '--detach', wtLoose);
+    assert.strictEqual(actionOf(wtLoose), 'ask: detached HEAD', 'asked about, even when a branch has its HEAD');
+    assert.ok(/wt-loose: removed/.test(drop(wtLoose)), 'and removable then');
+    g('worktree', 'add', '-q', '--detach', wtLoose);
+    gitIn(wtLoose)('commit', '-qm', 'on no branch', '--allow-empty');
+    const loose = run(wtLoose, ['rev-parse', 'HEAD']);
+    assert.ok(/wt-loose: refused, detached at .* on no branch/.test(drop(wtLoose, { allowIgnored: true })), 'commits on no branch are not removed');
+    fs.rmSync(wtLoose, { recursive: true, force: true });
+    assert.ok(/prune: refused/.test(drop(null, { prune: true })), 'nor pruned once the directory is gone');
+    assert.ok(/wt-loose: refused, detached/.test(drop(wtLoose)));
+    g('branch', 'rescued', loose);
+    assert.ok(/prune: 1 stale/.test(drop(null, { prune: true })));
+
+    // A pull request counts only when it was merged into the base.
+    let into = 'release';
+    const pr = { number: 7, headRefName: 'open', headRefOid: run(repo, ['rev-parse', 'open']), state: 'MERGED' };
+    const gh = (_, a) => JSON.stringify([Object.fromEntries(a[a.indexOf('--json') + 1].split(',')   // only what was asked for
+      .map((k) => [k, k === 'baseRefName' ? into : pr[k]]))]);
+    assert.strictEqual(find(survey(repo, { gh }), 'open').state, 'unmerged', 'merged into another branch is not landed');
+    assert.ok(/refused, has commits/.test(tidy(repo, { worktrees: [], branches: ['open'], gh }).join('')));
+    into = 'main';
+    assert.strictEqual(find(survey(repo, { gh }), 'open').state, 'pr-merged');
+
+    // With no recognisable base, what is checked out is not a stand-in for one.
+    const other = path.join(tmp, 'other');
+    fs.mkdirSync(other);
+    const o = gitIn(other);
+    o('init', '-q', '-b', 'work');
+    o('config', 'commit.gpgsign', 'false');
+    o('commit', '-qm', 'one', '--allow-empty');
+    o('checkout', '-qb', 'feature');
+    o('commit', '-qm', 'two', '--allow-empty');
+    o('checkout', '-q', '--detach');
+    const dropFeature = (base) => tidy(other, { worktrees: [], branches: ['feature'], base, gh: false }).join('');
+    assert.throws(() => survey(other, { gh: false }), /pass --base/);
+    assert.throws(() => dropFeature(null), /pass --base/);
+    assert.ok(/refused, has commits that are not in work/.test(dropFeature('work')));
 
     assert.throws(() => survey(tmp, { gh: false }), /not inside a git repository/);
   } finally {

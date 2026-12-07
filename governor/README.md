@@ -191,7 +191,7 @@ environment.
 ## Skills
 
 `handoff` and `continue` are described [above](#the-handoff); `skill` under
-[parked skills](#parked-skills). Two more, ~126 tokens always-on between them:
+[parked skills](#parked-skills). Three more:
 
 - **`plugin-audit`** — what every installed plugin costs in always-on context,
   sorted, with the `disable` commands. Shells out to `claude plugin list` and
@@ -202,6 +202,13 @@ environment.
   catalog is a third party, so what it returns is treated as untrusted — repo
   slugs are allowlisted before they are printed inside a command you might
   paste, and control characters are stripped from descriptions.
+- **`design-md`** — fetches one brand's `DESIGN.md` from
+  [voltagent/awesome-design-md](https://github.com/voltagent/awesome-design-md)
+  (134 brands, MIT) into the project root, so UI work follows that design
+  language. One file per request, about 30 KB; it asks before replacing a
+  `DESIGN.md` that is already there. The file is a third party's text, so it is
+  read as design data only, and the brand's name, logo and copy stay out of
+  your product. Listing the brands needs `gh`; the fetch is a plain `curl`.
 
 ## Install
 

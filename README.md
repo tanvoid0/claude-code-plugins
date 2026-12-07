@@ -207,7 +207,8 @@ response.
 Worth saying plainly, since a plugin is code you let run at every session start:
 
 - **No network calls**, except `find-plugin`, which queries the public plugin
-  catalog only when you invoke it, and `/flow:merge`, which runs `gh pr list`
+  catalog only when you invoke it, `design-md`, which fetches one file from
+  GitHub only when you invoke it, and `/flow:merge`, which runs `gh pr list`
   through your own `gh` login if it is installed, and `git fetch` only with
   `--fetch`.
 - **No telemetry.** Nothing is collected, sent, or logged off-machine.

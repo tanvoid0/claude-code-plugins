@@ -1,5 +1,20 @@
 # Changelog
 
+## flow
+
+### 0.1.0
+
+**`/flow:merge`: land what is finished, tidy what has landed.** One script call
+surveys uncommitted files, stashes, branches and worktrees, and proposes an
+action for each. Every decision is asked in one grouped question, and after that
+it does not stop. A branch is merged only if the project's check passes on the
+staged merge; a failure or conflict is aborted and the branch kept.
+
+Squash and rebase merges count as landed, which `git branch -d` misses. Only
+the script deletes, after re-checking each item: never a dirty, locked or
+in-use worktree, one holding `.env` or keys, or a branch with commits not in
+the base.
+
 ## hands
 
 ### 0.6.0

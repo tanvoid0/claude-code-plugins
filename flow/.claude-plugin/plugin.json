@@ -1,0 +1,8 @@
+{
+  "name": "flow",
+  "version": "0.1.0",
+  "description": "Land finished work and tidy what has landed. /flow:merge surveys uncommitted changes, branches and worktrees in one call, asks every decision in one batch, merges each branch only if the project's check passes, and removes only what it has re-checked as safe.",
+  "author": {
+    "name": "Tanveer Hoque"
+  }
+}

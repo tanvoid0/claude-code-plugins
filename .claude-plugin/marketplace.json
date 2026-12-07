@@ -51,6 +51,20 @@
         "nextjs",
         "fastapi"
       ]
+    },
+    {
+      "name": "flow",
+      "source": "./flow",
+      "description": "Merge what is finished and clean up branches and worktrees that have landed, with one batch of questions and nothing deleted unchecked.",
+      "category": "productivity",
+      "keywords": [
+        "git",
+        "merge",
+        "branches",
+        "worktrees",
+        "cleanup",
+        "squash"
+      ]
     }
   ]
 }

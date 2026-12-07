@@ -141,6 +141,27 @@ what is in progress and what broke, across every project.
 
 ---
 
+## flow — merge what is finished, tidy what has landed
+
+Agents leave branches and worktrees behind, and Claude Code has no step that
+merges them back. `/flow:merge` surveys uncommitted files, stashes, branches and
+worktrees in one script call. It asks every decision in one grouped question,
+then merges each chosen branch only if the project's check passes on the staged
+result.
+
+Squash and rebase merges count as landed, which `git branch -d` misses. Only the
+script deletes, and it re-checks each item first. It never touches a dirty,
+locked or in-use worktree, one holding a `.env`, or a branch with commits that
+are not in the base.
+
+```bash
+claude plugin install flow@tanvoid0
+```
+
+[Full documentation →](flow/README.md)
+
+---
+
 ## Numbers
 
 [**BENCHMARK.md**](BENCHMARK.md) — a measured A/B rather than a claim. Four
@@ -163,6 +184,10 @@ node governor/hooks/governor.js --selftest && node governor/hooks/handoff.js --s
 node governor/skills/plugin-audit/audit.js --selftest && node governor/skills/find-plugin/find.js --selftest
 ```
 
+```bash
+node flow/skills/merge/survey.js --selftest
+```
+
 The gate check covers incremental transcript reads, duplicate streaming lines,
 partial trailing lines, transcript truncation, window expiry, each gate firing,
 the config split, a tampered state file, and the escape hatch. The skill checks
@@ -174,7 +199,9 @@ response.
 Worth saying plainly, since a plugin is code you let run at every session start:
 
 - **No network calls**, except `find-plugin`, which queries the public plugin
-  catalog only when you invoke it.
+  catalog only when you invoke it, and `/flow:merge`, which runs `gh pr list`
+  through your own `gh` login if it is installed, and `git fetch` only with
+  `--fetch`.
 - **No telemetry.** Nothing is collected, sent, or logged off-machine.
 - **No dependencies.** Node standard library only, so there is no supply chain
   under this beyond Node itself.

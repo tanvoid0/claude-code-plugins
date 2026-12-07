@@ -156,7 +156,7 @@ Every executable here ships with a self-check. No framework, no fixtures — run
 them straight:
 
 ```bash
-node governor/hooks/governor.js --selftest
+node governor/hooks/governor.js --selftest && node governor/hooks/handoff.js --selftest
 ```
 
 ```bash

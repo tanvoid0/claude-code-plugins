@@ -2,6 +2,26 @@
 
 ## governor
 
+### 0.7.0
+
+**A handoff is checked before it is trusted.** `/governor:continue` compares
+`.claude/handoff.md` with the repo and says FRESH, MOVED (commits landed, or a
+file it names has changed) or STALE (another branch, rewritten history, a named
+file gone, or over a week old). It then asks any open questions in one batch
+and works the `Next` list, running each step's check. When everything is done it
+deletes the handoff; when work is left it rewrites it.
+
+For the check to work, a handoff now starts with a stamp line — UTC time, branch
+and commit — from `hooks/handoff.js stamp`. The automatic handoff at `Stop` is
+given the line, so it no longer depends on the model's sense of the date. A new
+`Questions for the user` section collects the decisions the next session has to
+ask about, so it asks them together at the start.
+
+Two hooks come with it. At startup and after `/clear`, one line says a handoff
+is waiting, and nothing when there is none; it skips resumed sessions, which
+replay old hook output. Before compaction, the summary is told to keep decisions
+and their reasons, what was ruled out, and each next step with its check.
+
 ### 0.6.2
 
 **A handoff is dated and carries no secrets.** It tells the next session to

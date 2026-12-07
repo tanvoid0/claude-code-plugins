@@ -1,6 +1,6 @@
 {
   "name": "governor",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Token cost gate. Tallies every token class at its price off the session transcript, warns when context per turn, spend or burn rate runs hot, refuses shell commands whose output has no ceiling, and blocks tool calls once the budget is gone — which a session may extend itself, up to a ceiling only the user can lift. Adds skills to audit plugin cost and search the public plugin catalog.",
   "author": {
     "name": "Tanveer Hoque"
@@ -35,6 +35,27 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/skill-index.js\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.js\" session",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff.js\" precompact",
             "timeout": 5
           }
         ]

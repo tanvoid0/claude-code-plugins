@@ -438,7 +438,9 @@ function unboundedReason(input) {
 // is why nobody starts a fresh one: the state lives in the transcript, and
 // abandoning it feels more expensive than paying for another 300k-token turn.
 // So the last turn of an expensive session buys the first turn of a cheap one.
-function stopVerdict(cfg, state, input) {
+// `stampLine` is called only when the hook fires, since it runs git: the line
+// /governor:continue later checks the repo against.
+function stopVerdict(cfg, state, input, stampLine = () => null) {
   if (input.stop_hook_active) return null;          // already continuing; never loop
   if (state.handoffDone) return null;               // once per session
   const hard = Math.min(cfg.budget * cfg.hardRatio, cfg.ceiling);
@@ -447,17 +449,22 @@ function stopVerdict(cfg, state, input) {
   const why = state.ctx >= CTX_URGENT
     ? `Context is ${Math.round(state.ctx / 1000)}k per turn`
     : `The token budget is spent (${fmt(state.output)} of ${fmt(cfg.budget)})`;
+  let stamp = null;
+  try { stamp = stampLine(); } catch { /* no git, no stamp */ }
+  const dated = stamp
+    ? `Put this line under its title, exactly: "${stamp}"`
+    : `Put "Written <YYYY-MM-DD HH:MM> UTC." under its title`;
 
   return `${why}, so this session has become an expensive place to keep working. ` +
     `Before you finish: if any work is still outstanding, write a handoff to ` +
     `.claude/handoff.md — goal, what is done, what is left and how to check each ` +
-    `item, the files that matter with paths, decisions already made and why, and ` +
-    `anything that bit you. Date it, tell the reader to re-check branches and files ` +
-    `before acting, and leave secrets and personal data out. Write it ` +
-    `for someone with no memory of this conversation. Then tell the user in one line ` +
-    `that it is there, and that a fresh session starting with "read .claude/handoff.md" ` +
-    `picks up where this left off at a fraction of the cost. If nothing is outstanding, ` +
-    `say so in one line and stop — do not write the file.`;
+    `item, the files that matter with paths in backticks, decisions already made and ` +
+    `why, questions only the user can answer (together, under "## Questions for the ` +
+    `user"), and anything that bit you. ${dated}. Leave secrets and personal data out. ` +
+    `Write it for someone with no memory of this conversation. Then tell the user in ` +
+    `one line that it is there, and that a fresh session running /governor:continue ` +
+    `checks it against the repo and picks up where this left off at a fraction of the ` +
+    `cost. If nothing is outstanding, say so in one line and stop — do not write the file.`;
 }
 
 function main() {
@@ -497,7 +504,8 @@ function main() {
   const state = tally(input.transcript_path, prior, now, cfg.weighted);
 
   if (input.hook_event_name === 'Stop') {
-    const reason = stopVerdict(cfg, state, input);
+    const reason = stopVerdict(cfg, state, input,
+      () => require('./handoff.js').stamp(input.cwd || process.cwd()));
     if (reason) state.handoffDone = true;
     saveState(input.session_id, state);
     if (reason) process.stdout.write(JSON.stringify({ decision: 'block', reason }));
@@ -750,6 +758,9 @@ function selftest() {
   assert.strictEqual(stopVerdict(cfg, { ...bigCtx, handoffDone: true }, {}), null, 'only once per session');
   assert.strictEqual(stopVerdict(cfg, { ...freshState(), ctx: 100000 }, {}), null, 'quiet in a cheap session');
   assert.ok(stopVerdict(cfg, { ...freshState(), output: cfg.budget }, {}), 'a spent budget also asks for one');
+  const S = 'Written 2026-01-01 00:00 UTC on branch `main` at `abc1234`.';
+  assert.ok(stopVerdict(cfg, bigCtx, {}, () => S).includes(S), 'the handoff is asked to carry the stamp');
+  assert.ok(/Written <YYYY/.test(stopVerdict(cfg, bigCtx, {}, () => { throw new Error('no git'); })), 'a failing stamp falls back to a date');
 
   // Subagent spend is claimed from the tool result, so fan-out is not free.
   const sfile = path.join(dir, 's.jsonl');

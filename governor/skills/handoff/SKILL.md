@@ -12,10 +12,22 @@ Write `.claude/handoff.md` in the project root. Overwrite any existing one; it
 describes the present, not a history. Keep it under ~80 lines: a handoff nobody
 reads costs more than it saves.
 
+First get the stamp line, from the script two levels up from this skill's
+directory (use the absolute path; `$CLAUDE_PLUGIN_ROOT` is not set in the shell):
+
+```bash
+node "<this skill's directory>/../../hooks/handoff.js" stamp
+```
+
+It prints `Written <UTC time> on branch <branch> at <commit>.` Put it under the
+title exactly as printed: `/governor:continue` checks the repo against it, and a
+hand-typed date is one it cannot read. If the script is not to hand, write
+`Written <YYYY-MM-DD HH:MM> UTC.` instead.
+
 ```markdown
 # Handoff — <one-line goal>
 
-Written <date and time>. True then: check branches, files and PRs before acting.
+<stamp line> True then: check branches, files and PRs before acting.
 
 ## State
 <2-4 lines: what works now, what is half-done, what is untouched>
@@ -31,6 +43,9 @@ Written <date and time>. True then: check branches, files and PRs before acting.
    - Check: <command and expected result, or what you should see>
 2. ...
 
+## Questions for the user
+- <a decision only the user can make, with your recommended answer>
+
 ## Gotchas
 - <the thing that wasted time this session>
 ```
@@ -38,7 +53,8 @@ Written <date and time>. True then: check branches, files and PRs before acting.
 Rules that make it worth its tokens:
 
 - **Write for someone with no memory of this conversation.** No "as discussed",
-  no "the file we looked at" — paths, names, line numbers.
+  no "the file we looked at" — paths, names, line numbers. Paths go in
+  backticks: the check looks for each one and reports any that went missing.
 - **Decisions with their reasons.** The expensive part of a session is not the
   edits, it is the reasoning that chose them. A next session that re-derives it
   pays twice.
@@ -46,14 +62,17 @@ Rules that make it worth its tokens:
   `ai_assistant_page.dart`" beats "continue the chat export work".
 - **Every next step gets a check.** Otherwise the next session has to work out
   what "done" looks like. If there is no way to check one, say that.
+- **Open questions in one place.** The next session asks them together, before
+  it starts, rather than stopping halfway for each. Leave the section out if
+  there are none.
 - **Say what was ruled out.** Otherwise the next session tries it again.
 - **No secrets.** Leave out keys, tokens, passwords and personal data; say where
   they live instead. This file can end up committed.
 - **Do not summarise the conversation.** Nobody needs the narrative, only the
   position.
 
-Then tell the user, in one line, that it exists and that a fresh session should
-start with: `read .claude/handoff.md`.
+Then tell the user, in one line, that it exists and that a fresh session picks
+it up with `/governor:continue`.
 
 If nothing is outstanding, do not write the file — say the work is done.
 

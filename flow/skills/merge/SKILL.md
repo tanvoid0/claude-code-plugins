@@ -29,6 +29,10 @@ unmerged, with ahead/behind, unpushed commits, PRs and worktree), and every
 worktree, each with a proposed action. Do not re-derive any of it with your own
 git commands.
 
+If it fails with `no base branch found`, ask the user which branch is the base
+and run it again with `--base <branch>`. That one question comes before the
+batch in step 3. Never pick the checked-out branch for them.
+
 If there is nothing to do — no uncommitted files, nothing unmerged, nothing to
 tidy — say so in one line and stop.
 
@@ -43,6 +47,10 @@ The user should decide with the facts in front of them, so look first:
   `git diff --stat <base>...<branch>` for each. Say in one line what each does
   and whether it looks finished. A diff with real logic in it and a `crew:reviewer`
   agent available → have it review the branch rather than reading it all here.
+- **Worktrees to ask about** (`→ ask: detached HEAD` or `ignored files`): for a
+  detached one, `git log --oneline <base>..<commit>`. For ignored files, get
+  their names; if the list says `and N more`, `--json` has all of them under
+  `precious`.
 - **The check.** Find the command that proves the base still works: the project's
   `CLAUDE.md`, `.claude/rules/project.md`, or the obvious one for the stack
   (`npm test`, `cargo test`, `pytest`). If there is none, that is a question.
@@ -60,7 +68,8 @@ recommendation first. Only what applies:
 3. **How** — merge commit (recommended: history stays true) / squash / and
    whether to push the base when done (default: do not push).
 4. **Cleanup** — remove what has landed (merged branches, clean worktrees,
-   stale entries) / keep everything.
+   stale entries) / keep everything. A worktree marked `ask` gets its own option
+   that says what would be lost, with the ignored files named.
 
 State the check command in the question text rather than asking for it, unless
 you could not find one. Branches with an open PR are kept unless the user picks
@@ -92,12 +101,12 @@ One branch at a time, so a failure names its cause.
 ## 5. Clean up
 
 If cleanup was chosen, hand the landed items to the script. It re-checks each
-one and refuses anything unsafe — a dirty, locked or in-use worktree, ignored
-files such as `.env` that git cannot restore, a branch with commits not in the
-base:
+one and refuses anything unsafe — a dirty, locked or in-use worktree, one with
+ignored files outside build and dependency folders, a detached one whose commits
+are on no branch, a branch with commits not in the base:
 
 ```bash
-node "<this skill's directory>/survey.js" tidy --worktree <path> --branch <name> --prune
+node "<this skill's directory>/survey.js" tidy --base <base> --worktree <path> --branch <name> --prune
 ```
 
 Repeat `--worktree` and `--branch` as needed. Remove worktrees before their
@@ -106,7 +115,10 @@ branches. Branches merged in step 4 are now landed, so include them.
 Never delete branches or worktrees with raw git commands, and never use
 `--force`, `-D` or `reset --hard` yourself: the script is the only thing that
 deletes, because it checks first. A refusal is reported, not worked around.
-`--allow-ignored` only if the user said those files can go.
+
+`--allow-ignored` only after the user has seen the file names and said yes to
+losing them. It covers every worktree in the call, so run it as a separate call
+naming only those worktrees.
 
 Remote branches are left alone unless the user asked; then
 `git push origin --delete <branch>` for landed ones only.

@@ -46,6 +46,11 @@ Open questions are asked in one batch up front, then the `Next` list is worked
 step by step against each step's check. Done, the handoff is deleted; not done,
 it is rewritten.
 
+A handoff that git tracks is treated as someone else's text, since a clone or a
+pull request can carry one. The startup line and `check` say so, the startup line
+leaves out its goal, and `/governor:continue` shows it and asks before acting on
+any step.
+
 Two hooks keep it in view. At startup and after `/clear`, one factual line says a
 handoff is waiting — nothing when there is none, and never on resume, which
 replays old hook output. Before compaction, the summary is told to keep what a

@@ -50,7 +50,11 @@ and its remote-tracking branch:
 |---|---|
 | `merged` | the tip is an ancestor of the base |
 | `squashed` | `git cherry` finds every commit's patch in the base, or the whole branch squashed onto its merge base matches one commit there |
-| `pr-merged` | GitHub says a PR from this branch was merged at exactly this tip (needs `gh`) |
+| `pr-merged` | GitHub says a PR from this branch was merged into the base at exactly this tip (needs `gh`) |
+
+The base is what `--base` names, else the branch `origin/HEAD` points to, else
+`main`, `master`, `trunk` or `develop`. With none of those, the script stops and
+asks for `--base` rather than measuring against whatever is checked out.
 
 ### What it will not delete
 
@@ -60,9 +64,13 @@ repo as it is at the moment of deletion. `tidy` refuses:
 - the main checkout, and the worktree it is running in
 - a locked worktree, since an agent or another session may be using it
 - a worktree with any uncommitted or untracked file
-- a worktree holding ignored files git cannot restore — `.env`, keys,
-  `*.local` — unless you pass `--allow-ignored`. `git worktree remove` would
-  take them with it.
+- a detached worktree whose commit is on no local or remote branch, and `--prune`
+  while a missing worktree is in that state
+- a worktree holding any ignored file, unless you pass `--allow-ignored`.
+  `git worktree remove` would take it with it. Files under `node_modules`,
+  `dist`, `build`, `target`, `.venv`, `venv`, `__pycache__`, `.next`,
+  `coverage`, `.turbo`, `.dart_tool`, `.pytest_cache` and `.mypy_cache`, at any
+  depth, do not count.
 - a branch with any commit not in the base, a branch checked out anywhere, and
   the base itself
 
@@ -104,6 +112,7 @@ found it. If anything changed, it runs the check.
 | check passes | the turn ends |
 | check fails | the turn is sent back with the last 40 lines of output |
 | fails twice more | the turn ends anyway, and you are told it still fails |
+| nothing changed since you were told | nothing runs until a file does change |
 
 Comparing the tree instead of watching `Edit` and `Write` means changes made
 through the shell count too. The two-block cap bounds the loop even when
@@ -119,9 +128,32 @@ node <plugin>/hooks/gate.js trust
 ```
 
 Run it from the repo. Trust is kept in `~/.claude/flow-trust.json` as a hash of
-the repo path and the command, so editing the command means trusting it again.
-Until then, the hook tells you once per session and never blocks. `/flow:spec`
-offers to write the file, but never runs `trust` for you.
+the repo path, the command, `.claude/flow.json` and what the check goes through:
+
+- the `scripts` of `package.json`, and `Makefile`, `justfile`, `Taskfile.yml`,
+  `pyproject.toml` and `composer.json`, at the root and in any folder the command
+  names (`cd web && npm test`)
+- any existing file the command names, apart from a `>` redirect target
+
+`trust` prints the files it covered. Change one, whether you, a checkout or
+Claude did it, and the gate stops running until you trust it again. Until then,
+the hook tells you and never blocks. A check that rewrites a file it names would
+ask every time, so do not name an output file. `/flow:spec` offers to write
+`flow.json`, but never runs `trust` for you.
+
+**What trust does not cover.** Test files and sources are code too, and so is
+configuration a tool reads by itself (`conftest.py`, `jest.config.js`,
+`build.rs`, `.npmrc`) and scripts in other workspace packages. **A trusted check
+runs whatever you check out.** Before checking out code you do not trust, such
+as a stranger's pull request, switch the gate off:
+
+```bash
+claude plugin disable flow@tanvoid0
+```
+
+Then start a new session; `claude plugin enable flow@tanvoid0` turns it back on.
+Deleting `~/.claude/flow-trust.json` works at once, in running sessions too, but
+means trusting every repo again.
 
 ## Install
 
@@ -140,7 +172,7 @@ node skills/merge/survey.js --selftest && node hooks/gate.js --selftest
 ```
 
 It builds a throwaway repo with a merged, a squash-merged, an unmerged and an
-empty branch, plus a clean, a dirty, a locked and a `.env`-holding worktree.
+empty branch, plus clean, dirty, locked, detached and ignored-file worktrees.
 It checks each is classified correctly, then asks `tidy` to delete all of them
 and checks that only the safe ones go.
 

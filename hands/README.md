@@ -82,7 +82,8 @@ It is written from two sources:
 
 The log only claims what an exit status can back. A piped, `||`-ed or
 backgrounded command is not recorded, because `npm test | head` succeeds when
-the tests fail. When a chain exits non-zero, nothing says which link broke, so
+the tests fail, and a command behind a `#` comment never ran. When a chain exits
+non-zero, nothing says which link broke, so
 nothing is recorded. The same goes for a command whose folder cannot be pinned
 down, such as one behind `cd ..` or inside a subshell.
 

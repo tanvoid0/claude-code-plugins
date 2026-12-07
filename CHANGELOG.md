@@ -153,6 +153,15 @@ Token budget and burn-rate gate. `plugin-audit` and `find-plugin` skills.
 
 ## crew
 
+### 0.12.0
+
+**Every brief has the same shape.** `/crew:work` now writes each agent's brief
+as goal, context, done check, scope, and what to return, with a length cap.
+A brief it cannot fill in is a sign to search or plan first, or to ask. It
+passes on what the previous agent found rather than its whole report, and leaves
+its own verdict out of a `reviewer` brief, which would otherwise come back
+confirmed. The README documents the same shape for briefing by hand.
+
 ### 0.11.1
 
 **Outside skills are optional.** Agents named skills crew does not ship and told

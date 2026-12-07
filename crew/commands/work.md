@@ -23,6 +23,24 @@ running, tell the user in one line and stop.
    typo goes straight to `crew:quick`. Put `board task #<id>` in every brief so
    each agent logs its own milestone. Give `crew:reviewer` what the task asks
    for too: it checks the change against that.
+
+   An agent sees none of this conversation, so the brief is all it knows. Every
+   brief has these lines, filled in, or it is not ready to send:
+
+   ```
+   board task #<id>
+   Goal: <the outcome, in one sentence>
+   Context: <paths, decisions made and why, what was ruled out>
+   Done when: <the command and expected result, or what to look at>
+   Scope: <what it may change; what it must not>
+   Return: <what you need back, and a cap, e.g. "file:line list, under 30 lines">
+   ```
+
+   Pass on what the previous agent found, not the whole report: the plan's steps
+   to `coder`, `coder`'s changed files and check output to `reviewer`. Do not give
+   `reviewer` your own verdict on the change; a brief that says what it expects
+   to find gets that confirmed back. A brief you cannot fill in means the task is
+   not understood yet. Search or plan first, or it is a question for the user.
 4. **Blocked on the developer** (a decision, access, credentials, an approval)
    → `update` with note `BLOCKED: <exactly what you need>` and assignee
    `owner`, tell the user the same in one line, and stop. Do not guess past it.

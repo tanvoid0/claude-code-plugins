@@ -25,6 +25,26 @@ Some bodies name skills crew does not ship (`ponytail`, `break-ui`,
 are optional: an agent uses one when it is installed and works without it when
 not.
 
+## Briefing an agent
+
+An agent starts with none of the conversation, so its brief is everything it
+knows. Vague briefs are the documented cause of duplicated and misdirected
+subagent work. `/crew:work` uses this shape for every brief, and it works just as
+well by hand:
+
+```
+Goal: <the outcome, in one sentence>
+Context: <paths, decisions made and why, what was ruled out>
+Done when: <the command and expected result, or what to look at>
+Scope: <what it may change; what it must not>
+Return: <what you need back, and a cap, e.g. "file:line list, under 30 lines">
+```
+
+The `Return` cap matters as much as the rest. A report the size of the work
+it summarises lands in the parent's context and is re-read on every turn after
+it. Leave your own verdict out of a `reviewer` brief: an agent told what to
+expect tends to report it back.
+
 ## Board
 
 The crew reports to Portal's task list, so you can see what is going on without

@@ -1,5 +1,11 @@
 # flow
 
+Three things that cut the stops in a session: ask everything up front
+(`/flow:spec`), let the project's check say when a turn is done (the Stop
+gate), and land and tidy the branches agents leave behind (`/flow:merge`).
+
+## `/flow:merge`: land what is finished
+
 Agents leave work lying around. A worktree per subagent, a branch per attempt,
 a stash from before the last `/clear`. Claude Code keeps any worktree with
 changes or commits and has no step that merges them back, so they pile up until
@@ -8,7 +14,7 @@ safe to delete.
 
 `/flow:merge` does that afternoon in one pass.
 
-## What it does
+### What it does
 
 1. **Survey.** `survey.js` prints everything not yet on the base branch in one
    call: uncommitted files, stashes, each branch, each worktree, with a proposed
@@ -31,7 +37,7 @@ safe to delete.
 It is user-invoked only (`disable-model-invocation`), so it costs nothing in
 context until you type it, and it never runs on its own initiative.
 
-## What counts as landed
+### What counts as landed
 
 `git branch -d` and `git branch --merged` only recognise a branch whose tip is
 an ancestor of the base. Squash merges and rebases, which is how most pull
@@ -46,7 +52,7 @@ and its remote-tracking branch:
 | `squashed` | `git cherry` finds every commit's patch in the base, or the whole branch squashed onto its merge base matches one commit there |
 | `pr-merged` | GitHub says a PR from this branch was merged at exactly this tip (needs `gh`) |
 
-## What it will not delete
+### What it will not delete
 
 The rules live in the script, not the prompt, so they are checked against the
 repo as it is at the moment of deletion. `tidy` refuses:
@@ -64,6 +70,59 @@ No `--force`, ever. Branches are deleted with `-D` only after the script has
 confirmed their content is in the base. That is needed because `-d` misses
 squash merges. Remote branches are left alone unless you ask.
 
+## `/flow:spec`: ask everything up front
+
+A task stops halfway when a question comes up that could have been asked at the
+start. `/flow:spec <task>` reads the repo first, so it does not ask what the code
+already answers. Then it asks in rounds of up to four multiple-choice questions,
+each with a recommended answer. Usually one round is enough, and it never asks
+more than three.
+
+It asks only about the outcome, the check that proves it done, what may and may
+not be touched, and anything irreversible. Choices that are cheap to change are
+made and written down as assumptions.
+
+The answers go in `.claude/spec.md`, which a later session or a handoff can
+point to. The model may invoke it on its own when a task is unclear, and skips it
+when the task is already clear.
+
+## The Stop gate: done means the check passed
+
+Opt-in, per project:
+
+```json
+{ "check": "npm test", "timeout": 300 }
+```
+
+in `.claude/flow.json`. When a turn ends, the hook compares the working tree
+with the state in which the check last passed, or with the tree as the session
+found it. If anything changed, it runs the check.
+
+| result | what happens |
+|---|---|
+| nothing changed | nothing runs: a turn that only answered a question costs nothing |
+| check passes | the turn ends |
+| check fails | the turn is sent back with the last 40 lines of output |
+| fails twice more | the turn ends anyway, and you are told it still fails |
+
+Comparing the tree instead of watching `Edit` and `Write` means changes made
+through the shell count too. The two-block cap bounds the loop even when
+`stop_hook_active` does not reach the hook, and a new prompt from you starts a
+fresh count.
+
+**Trust.** A command in a repo file that runs without a prompt is a way for any
+repo you clone to run code. So the gate runs nothing until you trust that exact
+command for that repo:
+
+```bash
+node <plugin>/hooks/gate.js trust
+```
+
+Run it from the repo. Trust is kept in `~/.claude/flow-trust.json` as a hash of
+the repo path and the command, so editing the command means trusting it again.
+Until then, the hook tells you once per session and never blocks. `/flow:spec`
+offers to write the file, but never runs `trust` for you.
+
 ## Install
 
 ```bash
@@ -77,7 +136,7 @@ claude plugin install flow@tanvoid0
 ## Check
 
 ```bash
-node skills/merge/survey.js --selftest
+node skills/merge/survey.js --selftest && node hooks/gate.js --selftest
 ```
 
 It builds a throwaway repo with a merged, a squash-merged, an unmerged and an

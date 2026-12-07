@@ -141,7 +141,12 @@ what is in progress and what broke, across every project.
 
 ---
 
-## flow — merge what is finished, tidy what has landed
+## flow — fewer stops, checked finishes
+
+`/flow:spec` asks every question a task needs in one batch before work starts,
+and writes down the check that proves it done. An opt-in `Stop` hook runs that
+check whenever a turn changed files, and sends a failure back before the turn
+ends. It runs only a command you have trusted for that repo yourself.
 
 Agents leave branches and worktrees behind, and Claude Code has no step that
 merges them back. `/flow:merge` surveys uncommitted files, stashes, branches and
@@ -185,7 +190,7 @@ node governor/skills/plugin-audit/audit.js --selftest && node governor/skills/fi
 ```
 
 ```bash
-node flow/skills/merge/survey.js --selftest
+node flow/skills/merge/survey.js --selftest && node flow/hooks/gate.js --selftest
 ```
 
 The gate check covers incremental transcript reads, duplicate streaming lines,

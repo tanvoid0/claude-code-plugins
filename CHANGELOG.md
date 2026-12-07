@@ -2,6 +2,27 @@
 
 ## flow
 
+### 0.2.0
+
+**A turn that changed files ends with a passing check, or says why not.** Put
+`{ "check": "npm test" }` in `.claude/flow.json`. When a turn ends and the
+working tree has changed since the check last passed, a `Stop` hook runs it. A
+failure goes back to the model with the last 40 lines of output. Edits made
+through the shell count too, because the hook compares the tree rather than
+watching tools. After two failed attempts in a row, the turn ends and the user
+is told. A new prompt starts the count again.
+
+A command named in a repo file and run without a prompt would let any cloned
+repo run code, so the check does not run until you trust that exact command
+for that repo with `node hooks/gate.js trust`. Change the command and it has to
+be trusted again. Until then the hook says so once per session and never blocks.
+
+**`/flow:spec` asks every question up front.** It reads the repo first, then
+asks in batched multiple-choice rounds, usually one and never more than three,
+only about what changes what gets built. Choices that are cheap to reverse are
+made and written down as assumptions. It writes `.claude/spec.md` with the goal,
+the done check and the scope, and offers to make the done check the gate.
+
 ### 0.1.0
 
 **`/flow:merge`: land what is finished, tidy what has landed.** One script call

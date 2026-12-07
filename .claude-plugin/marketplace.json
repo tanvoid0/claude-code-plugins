@@ -55,7 +55,7 @@
     {
       "name": "flow",
       "source": "./flow",
-      "description": "Merge what is finished and clean up branches and worktrees that have landed, with one batch of questions and nothing deleted unchecked.",
+      "description": "Ask every question up front, end each turn with a passing check, and merge and tidy the branches and worktrees agents leave behind.",
       "category": "productivity",
       "keywords": [
         "git",
@@ -63,7 +63,10 @@
         "branches",
         "worktrees",
         "cleanup",
-        "squash"
+        "squash",
+        "spec",
+        "hooks",
+        "verification"
       ]
     }
   ]

@@ -11,6 +11,7 @@
 //   node handoff.js check       compare the handoff with the repo: FRESH / MOVED / STALE
 //   node handoff.js session     SessionStart hook: one line if a handoff is waiting
 //   node handoff.js precompact  PreCompact hook: what a compaction summary must keep
+//   node handoff.js guard       PreToolUse hook: hold back, once, a handoff write that loses something
 //
 // Node standard library and git only. Never throws into a hook.
 
@@ -228,6 +229,70 @@ const PRECOMPACT = 'Keep in the summary, with paths and names rather than descri
   'observation that shows it is done; and any question still waiting on the user. ' +
   'Drop tool output that has already been acted on.';
 
+// Each bullet under a section, without its marker.
+function entries(body) {
+  return body ? [...body.matchAll(/^\s*(?:[-*]|\d+\.)\s+(\S.*)$/gm)].map((m) => m[1].trim()) : [];
+}
+
+function squash(s) { return s.replace(/\s+/g, ' ').toLowerCase(); }
+
+function samePath(a, b) {
+  const real = (p) => {
+    const abs = path.resolve(p);
+    try { return path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs)); } catch { return abs; }
+  };
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return fold(real(a)) === fold(real(b));
+}
+
+// PreToolUse (Write|Edit). The one moment both handoffs exist: the old one on
+// disk, the new one in the call. Sends the write back once when it would lose a
+// section or a DO NOT REPEAT entry; the same write a second time goes through,
+// because dropping an entry whose reason has passed is a legitimate thing to do.
+function guard(ev, stateDir = require('os').tmpdir()) {
+  if (process.env.GOVERNOR_OFF === '1') return '';
+  const input = ev && ev.tool_input;
+  if (!input || typeof input.file_path !== 'string') return '';
+  const cwd = typeof ev.cwd === 'string' ? ev.cwd : process.cwd();
+  const file = path.join(root(cwd), FILE);
+  if (!samePath(path.resolve(cwd, input.file_path), file)) return '';
+
+  let old = null;
+  try { old = fs.readFileSync(file, 'utf8'); } catch { /* a first handoff */ }
+  let next;
+  if (typeof input.content === 'string') next = input.content;
+  else if (old !== null && typeof input.old_string === 'string' && typeof input.new_string === 'string') {
+    if (!old.includes(input.old_string)) return '';   // the edit will fail on its own
+    next = input.replace_all ? old.split(input.old_string).join(input.new_string)
+      : old.replace(input.old_string, () => input.new_string);
+  } else return '';
+
+  // A whole new handoff owes all six sections; an edit only the ones it had.
+  const h = { missing: parse(next).missing };
+  if (typeof input.content !== 'string') {
+    const before = parse(old).missing;
+    h.missing = h.missing.filter((s) => !before.includes(s));
+  }
+  const flat = squash(next);
+  const dropped = old === null ? [] : entries(section(old, SECTIONS[4][1])).filter((e) => !flat.includes(squash(e)));
+  if (!h.missing.length && !dropped.length) return '';
+
+  // Once per distinct complaint, per session.
+  const key = require('crypto').createHash('sha1').update(JSON.stringify([h.missing, dropped])).digest('hex');
+  const mark = path.join(stateDir, `governor-handoff-guard-${String(ev.session_id || 'x').replace(/[^\w-]/g, '')}`);
+  try { if (fs.readFileSync(mark, 'utf8') === key) return ''; } catch { /* not seen */ }
+  try { fs.writeFileSync(mark, key); } catch { return ''; }   // cannot remember it, so do not risk blocking twice
+
+  const parts = [];
+  if (h.missing.length) parts.push(`it has no section for: ${h.missing.join(', ')}`);
+  if (dropped.length) parts.push(`it drops ${dropped.length} entr${dropped.length === 1 ? 'y' : 'ies'} from the old handoff's "What failed — DO NOT REPEAT":\n${list(dropped).join('\n')}`);
+  return `This write to ${SHOWN} was held back once: ${parts.join('; and ')}\n` +
+    'A handoff keeps six sections (Goal, Where things stand, Files involved, What changed, ' +
+    'What failed — DO NOT REPEAT, Next) and carries old What failed entries over word for word. ' +
+    'Fix it and write again. If an entry was dropped on purpose because its reason no longer ' +
+    'holds, write the same thing again and it goes through; tell the user which and why.';
+}
+
 function selftest() {
   const assert = require('assert');
   const os = require('os');
@@ -280,6 +345,26 @@ function selftest() {
     assert.strictEqual(older.failed, 1, 'an older gotcha is a failed approach');
     write('.claude/handoff.md', doc + '\n## What failed — DO NOT REPEAT\n- mocked the clock — failed because the parser reads Date.now directly\n');
     assert.ok(/1 failed approach\(es\) marked DO NOT REPEAT/.test(check(tmp).report), check(tmp).report);
+
+    // The write-time guard: the old handoff on disk has one failed entry.
+    const SIX = (failed) => '# Handoff — x\n\n## Goal\ng\n\n## Where things stand\ns\n\n## Files involved\n- `src/a.js`\n\n' +
+      `## What changed\n- c\n\n## What failed — DO NOT REPEAT\n${failed}\n\n## Next\n1. n\n`;
+    const KEPT = '-   Mocked the clock — failed because the parser reads Date.now directly';
+    const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-handoff-marks-'));
+    const hp = path.join(tmp, '.claude', 'handoff.md');
+    const ev = (tool_input, session_id = 's1') => ({ cwd: tmp, session_id, tool_input });
+    assert.strictEqual(guard(ev({ file_path: path.join(tmp, 'src/a.js'), content: 'x' }), marks), '', 'other files are not its business');
+    assert.strictEqual(guard(ev({ file_path: hp, content: SIX(KEPT) }), marks), '', 'complete, entry kept (spacing and case aside)');
+    let held = guard(ev({ file_path: hp, content: SIX('Nothing failed.') }), marks);
+    assert.ok(/drops 1 entry/.test(held) && /mocked the clock/.test(held), 'a dropped entry is named: ' + held);
+    assert.strictEqual(guard(ev({ file_path: hp, content: SIX('Nothing failed.') }), marks), '', 'the same write again goes through');
+    held = guard(ev({ file_path: '.claude/handoff.md', content: '# Handoff — x\n\n## Next\n1. n\n' }, 's2'), marks);
+    assert.ok(/no section for: where things stand, files involved, what changed, what failed/.test(held) && /drops 1/.test(held), held);
+    held = guard(ev({ file_path: hp, old_string: '- mocked the clock', new_string: '- froze time' }, 's3'), marks);
+    assert.ok(/drops 1 entry/.test(held), 'an Edit that rewrites an entry is seen too');
+    assert.strictEqual(guard(ev({ file_path: hp, old_string: 'do it', new_string: 'do that' }, 's4'), marks), '',
+      'an Edit elsewhere is not held for sections the old handoff never had') ;
+    fs.rmSync(marks, { recursive: true, force: true });
     write('.claude/handoff.md', doc);
     assert.ok(/ship the parser/.test(session({ cwd: tmp })), 'session start names the goal');
 
@@ -373,8 +458,15 @@ if (require.main === module) {
       if (line) process.stdout.write(line);
     } else if (mode === 'precompact') {
       process.stdout.write(PRECOMPACT);
+    } else if (mode === 'guard') {
+      const reason = guard(readEvent());
+      if (reason) {
+        process.stdout.write(JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+        }));
+      }
     } else {
-      console.error('usage: handoff.js stamp | check | session | precompact | --selftest');
+      console.error('usage: handoff.js stamp | check | session | precompact | guard | --selftest');
       process.exitCode = 2;
     }
   } catch (e) {
@@ -384,4 +476,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { stamp, check, parse, session };
+module.exports = { stamp, check, parse, session, guard };

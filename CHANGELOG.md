@@ -86,7 +86,9 @@ approach that did not work, the reason, and what to do instead.
 Rewriting a handoff used to drop all of it. Now `What failed` is carried over
 from the old one, and an entry goes only when its reason no longer holds.
 `/governor:continue` tries nothing on that list again; if one looks like the
-only way forward, it asks you.
+only way forward, it asks you. A hook checks each write to the handoff: one
+that loses a section or an old `What failed` entry is sent back once, naming
+what is missing, and goes through if written again unchanged.
 
 `handoff.js check` counts the `DO NOT REPEAT` entries and names any of the six
 sections that is missing. A handoff with the older headings (`State`,

@@ -48,6 +48,10 @@ things:
 
 Rewriting a handoff replaces five of them. `What failed` is carried over, so a
 dead end found three sessions ago is still marked when the fourth one starts.
+A hook on writes to the file holds that: a write that leaves out a section, or
+an entry the old handoff had under `What failed`, is sent back once with what
+is missing. The same write a second time goes through, since an entry whose
+reason has passed may be dropped on purpose.
 
 The next session runs `/governor:continue`, which checks the handoff before
 trusting it. A handoff is stamped with its branch and commit; `hooks/handoff.js

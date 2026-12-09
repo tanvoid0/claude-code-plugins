@@ -11,6 +11,7 @@
 //   node handoff.js check       compare the handoff with the repo: FRESH / MOVED / STALE
 //   node handoff.js session     SessionStart hook: one line if a handoff is waiting
 //   node handoff.js precompact  PreCompact hook: what a compaction summary must keep
+//   node handoff.js guard       PreToolUse hook: hold back, once, a handoff write that loses something
 //
 // Node standard library and git only. Never throws into a hook.
 
@@ -61,8 +62,29 @@ function stamp(cwd, now = new Date()) {
 
 // What the handoff says about itself. Tolerant: a hand-written or older
 // handoff without a stamp still gets a check, just a weaker one.
+// The six things a handoff answers, by the heading each lives under. The older
+// headings still count, so a handoff written before them is not called incomplete.
+const SECTIONS = [
+  ['goal', /Goal/],
+  ['where things stand', /(?:Where things stand|State)/],
+  ['files involved', /Files/],
+  ['what changed', /(?:What changed|Decisions)/],
+  ['what failed', /(?:What failed|Gotchas)/],
+  ['next', /Next/],
+];
+
+// The body under a `## <heading>`, or null when there is no such heading.
+function section(text, heading) {
+  const m = text.match(new RegExp(`^##\\s*${heading.source}[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'mi'));
+  return m ? m[1] : null;
+}
+
+function bullets(body) {
+  return body ? (body.match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length : 0;
+}
+
 function parse(text) {
-  const out = { goal: '', written: null, branch: null, head: null, paths: [], questions: 0 };
+  const out = { goal: '', written: null, branch: null, head: null, paths: [], questions: 0, failed: 0, missing: [] };
   const title = text.match(/^#\s*Handoff\s*[—–-]\s*(.+)$/m) || text.match(/^#\s*(.+)$/m);
   if (title) out.goal = title[1].trim();
 
@@ -85,8 +107,11 @@ function parse(text) {
     out.paths.push(p);
   }
 
-  const q = text.match(/^##\s*Questions[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
-  if (q) out.questions = (q[1].match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length;
+  out.questions = bullets(section(text, /Questions/));
+  out.failed = bullets(section(text, SECTIONS[4][1]));
+  // The title line already states the goal, so a `## Goal` is not required on top of it.
+  out.missing = SECTIONS.filter(([name, re]) => section(text, re) === null && !(name === 'goal' && out.goal))
+    .map(([name]) => name);
   return out;
 }
 
@@ -157,6 +182,8 @@ function check(cwd, now = Date.now()) {
   if (touched.length) moved.push('named in the handoff and changed since:', ...list(touched));
   if (dirty.length) notes.push(`${dirty.length} uncommitted file(s) in the working tree`);
   if (h.questions) notes.push(`${h.questions} open question(s) for the user in the handoff`);
+  if (h.failed) notes.push(`${h.failed} failed approach(es) marked DO NOT REPEAT: read them before the first step`);
+  if (h.missing.length) notes.push(`no section for: ${h.missing.join(', ')}`);
 
   const verdict = stale.length ? 'STALE' : moved.length ? 'MOVED' : 'FRESH';
   const report = [
@@ -196,10 +223,75 @@ function session(ev) {
 // same things a handoff keeps, because a summary is a handoff the model writes
 // to itself, and the reasoning is what it loses first.
 const PRECOMPACT = 'Keep in the summary, with paths and names rather than descriptions: ' +
-  'the goal; each decision made and its reason; what was tried and ruled out; the files ' +
-  'being changed and what is left in each; the next steps, each with the command or ' +
+  'the goal; where things stand; the files being changed and what is left in each; ' +
+  'what changed, each decision with its reason; what failed and why, marked DO NOT ' +
+  'REPEAT; the next steps, each with the command or ' +
   'observation that shows it is done; and any question still waiting on the user. ' +
   'Drop tool output that has already been acted on.';
+
+// Each bullet under a section, without its marker.
+function entries(body) {
+  return body ? [...body.matchAll(/^\s*(?:[-*]|\d+\.)\s+(\S.*)$/gm)].map((m) => m[1].trim()) : [];
+}
+
+function squash(s) { return s.replace(/\s+/g, ' ').toLowerCase(); }
+
+function samePath(a, b) {
+  const real = (p) => {
+    const abs = path.resolve(p);
+    try { return path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs)); } catch { return abs; }
+  };
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return fold(real(a)) === fold(real(b));
+}
+
+// PreToolUse (Write|Edit). The one moment both handoffs exist: the old one on
+// disk, the new one in the call. Sends the write back once when it would lose a
+// section or a DO NOT REPEAT entry; the same write a second time goes through,
+// because dropping an entry whose reason has passed is a legitimate thing to do.
+function guard(ev, stateDir = require('os').tmpdir()) {
+  if (process.env.GOVERNOR_OFF === '1') return '';
+  const input = ev && ev.tool_input;
+  if (!input || typeof input.file_path !== 'string') return '';
+  const cwd = typeof ev.cwd === 'string' ? ev.cwd : process.cwd();
+  const file = path.join(root(cwd), FILE);
+  if (!samePath(path.resolve(cwd, input.file_path), file)) return '';
+
+  let old = null;
+  try { old = fs.readFileSync(file, 'utf8'); } catch { /* a first handoff */ }
+  let next;
+  if (typeof input.content === 'string') next = input.content;
+  else if (old !== null && typeof input.old_string === 'string' && typeof input.new_string === 'string') {
+    if (!old.includes(input.old_string)) return '';   // the edit will fail on its own
+    next = input.replace_all ? old.split(input.old_string).join(input.new_string)
+      : old.replace(input.old_string, () => input.new_string);
+  } else return '';
+
+  // A whole new handoff owes all six sections; an edit only the ones it had.
+  const h = { missing: parse(next).missing };
+  if (typeof input.content !== 'string') {
+    const before = parse(old).missing;
+    h.missing = h.missing.filter((s) => !before.includes(s));
+  }
+  const flat = squash(next);
+  const dropped = old === null ? [] : entries(section(old, SECTIONS[4][1])).filter((e) => !flat.includes(squash(e)));
+  if (!h.missing.length && !dropped.length) return '';
+
+  // Once per distinct complaint, per session.
+  const key = require('crypto').createHash('sha1').update(JSON.stringify([h.missing, dropped])).digest('hex');
+  const mark = path.join(stateDir, `governor-handoff-guard-${String(ev.session_id || 'x').replace(/[^\w-]/g, '')}`);
+  try { if (fs.readFileSync(mark, 'utf8') === key) return ''; } catch { /* not seen */ }
+  try { fs.writeFileSync(mark, key); } catch { return ''; }   // cannot remember it, so do not risk blocking twice
+
+  const parts = [];
+  if (h.missing.length) parts.push(`it has no section for: ${h.missing.join(', ')}`);
+  if (dropped.length) parts.push(`it drops ${dropped.length} entr${dropped.length === 1 ? 'y' : 'ies'} from the old handoff's "What failed — DO NOT REPEAT":\n${list(dropped).join('\n')}`);
+  return `This write to ${SHOWN} was held back once: ${parts.join('; and ')}\n` +
+    'A handoff keeps six sections (Goal, Where things stand, Files involved, What changed, ' +
+    'What failed — DO NOT REPEAT, Next) and carries old What failed entries over word for word. ' +
+    'Fix it and write again. If an entry was dropped on purpose because its reason no longer ' +
+    'holds, write the same thing again and it goes through; tell the user which and why.';
+}
 
 function selftest() {
   const assert = require('assert');
@@ -238,6 +330,42 @@ function selftest() {
     let c = check(tmp);
     assert.strictEqual(c.verdict, 'FRESH', c.report);
     assert.ok(/2 open question/.test(c.report), 'reports open questions');
+
+    // The six sections: the title is the goal, the rest are looked for by heading.
+    assert.deepStrictEqual(p.missing, ['where things stand', 'what changed', 'what failed'], 'missing: ' + p.missing);
+    assert.ok(/no section for: where things stand, what changed, what failed/.test(c.report), c.report);
+    assert.ok(!/DO NOT REPEAT/.test(c.report), 'nothing failed, nothing said');
+    const full = parse('# Handoff — x\n\n## Goal\ng\n\n## Where things stand\ns\n\n## Files involved\n- `src/a.js`\n\n' +
+      '## What changed\n- c — because r\n\n## What failed — DO NOT REPEAT\n- a — failed because b. Instead: c\n- d — failed because e\n\n## Next\n1. n\n   - Check: k\n');
+    assert.deepStrictEqual(full.missing, [], 'all six present: ' + full.missing);
+    assert.strictEqual(full.failed, 2, 'counts failed approaches, not the next steps after them');
+    assert.strictEqual(parse('# Handoff — x\n\n## What failed — DO NOT REPEAT\nNothing failed.\n').failed, 0, 'a plain line is not an entry');
+    const older = parse('# Handoff — x\n\n## State\ns\n\n## Files that matter\n- f\n\n## Decisions already made\n- d\n\n## Gotchas\n- g\n\n## Next\n1. n\n');
+    assert.deepStrictEqual(older.missing, [], 'the older headings still count');
+    assert.strictEqual(older.failed, 1, 'an older gotcha is a failed approach');
+    write('.claude/handoff.md', doc + '\n## What failed — DO NOT REPEAT\n- mocked the clock — failed because the parser reads Date.now directly\n');
+    assert.ok(/1 failed approach\(es\) marked DO NOT REPEAT/.test(check(tmp).report), check(tmp).report);
+
+    // The write-time guard: the old handoff on disk has one failed entry.
+    const SIX = (failed) => '# Handoff — x\n\n## Goal\ng\n\n## Where things stand\ns\n\n## Files involved\n- `src/a.js`\n\n' +
+      `## What changed\n- c\n\n## What failed — DO NOT REPEAT\n${failed}\n\n## Next\n1. n\n`;
+    const KEPT = '-   Mocked the clock — failed because the parser reads Date.now directly';
+    const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-handoff-marks-'));
+    const hp = path.join(tmp, '.claude', 'handoff.md');
+    const ev = (tool_input, session_id = 's1') => ({ cwd: tmp, session_id, tool_input });
+    assert.strictEqual(guard(ev({ file_path: path.join(tmp, 'src/a.js'), content: 'x' }), marks), '', 'other files are not its business');
+    assert.strictEqual(guard(ev({ file_path: hp, content: SIX(KEPT) }), marks), '', 'complete, entry kept (spacing and case aside)');
+    let held = guard(ev({ file_path: hp, content: SIX('Nothing failed.') }), marks);
+    assert.ok(/drops 1 entry/.test(held) && /mocked the clock/.test(held), 'a dropped entry is named: ' + held);
+    assert.strictEqual(guard(ev({ file_path: hp, content: SIX('Nothing failed.') }), marks), '', 'the same write again goes through');
+    held = guard(ev({ file_path: '.claude/handoff.md', content: '# Handoff — x\n\n## Next\n1. n\n' }, 's2'), marks);
+    assert.ok(/no section for: where things stand, files involved, what changed, what failed/.test(held) && /drops 1/.test(held), held);
+    held = guard(ev({ file_path: hp, old_string: '- mocked the clock', new_string: '- froze time' }, 's3'), marks);
+    assert.ok(/drops 1 entry/.test(held), 'an Edit that rewrites an entry is seen too');
+    assert.strictEqual(guard(ev({ file_path: hp, old_string: 'do it', new_string: 'do that' }, 's4'), marks), '',
+      'an Edit elsewhere is not held for sections the old handoff never had') ;
+    fs.rmSync(marks, { recursive: true, force: true });
+    write('.claude/handoff.md', doc);
     assert.ok(/ship the parser/.test(session({ cwd: tmp })), 'session start names the goal');
 
     write('src/c.js', 'c');
@@ -330,8 +458,15 @@ if (require.main === module) {
       if (line) process.stdout.write(line);
     } else if (mode === 'precompact') {
       process.stdout.write(PRECOMPACT);
+    } else if (mode === 'guard') {
+      const reason = guard(readEvent());
+      if (reason) {
+        process.stdout.write(JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+        }));
+      }
     } else {
-      console.error('usage: handoff.js stamp | check | session | precompact | --selftest');
+      console.error('usage: handoff.js stamp | check | session | precompact | guard | --selftest');
       process.exitCode = 2;
     }
   } catch (e) {
@@ -341,4 +476,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { stamp, check, parse, session };
+module.exports = { stamp, check, parse, session, guard };

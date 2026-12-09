@@ -457,10 +457,13 @@ function stopVerdict(cfg, state, input, stampLine = () => null) {
 
   return `${why}, so this session has become an expensive place to keep working. ` +
     `Before you finish: if any work is still outstanding, write a handoff to ` +
-    `.claude/handoff.md — goal, what is done, what is left and how to check each ` +
-    `item, the files that matter with paths in backticks, decisions already made and ` +
-    `why, questions only the user can answer (together, under "## Questions for the ` +
-    `user"), and anything that bit you. ${dated}. Leave secrets and personal data out. ` +
+    `.claude/handoff.md with six sections, in this order: "## Goal"; "## Where things ` +
+    `stand" (what works, what is half-done); "## Files involved" (paths in backticks); ` +
+    `"## What changed" (each edit or decision and why); "## What failed — DO NOT ` +
+    `REPEAT" (each dead end, why it failed, what to do instead); "## Next" (each step ` +
+    `with how to check it). If a handoff is already there, read it first and carry its ` +
+    `"What failed" entries over. Questions only the user can answer go together under ` +
+    `"## Questions for the user". ${dated}. Leave secrets and personal data out. ` +
     `Write it for someone with no memory of this conversation. Then tell the user in ` +
     `one line that it is there, and that a fresh session running /governor:continue ` +
     `checks it against the repo and picks up where this left off at a fraction of the ` +
@@ -754,6 +757,9 @@ function selftest() {
   // starting over, and never in a way that can loop.
   const bigCtx = { ...freshState(), ctx: 310000 };
   assert.ok(/handoff\.md/.test(stopVerdict(cfg, bigCtx, {})), 'urgent context asks for a handoff');
+  for (const h of ['## Goal', '## Where things stand', '## Files involved', '## What changed', '## What failed — DO NOT REPEAT', '## Next']) {
+    assert.ok(stopVerdict(cfg, bigCtx, {}).includes(`"${h}"`), `the handoff is asked for ${h}`);
+  }
   assert.strictEqual(stopVerdict(cfg, bigCtx, { stop_hook_active: true }), null, 'never re-blocks its own continuation');
   assert.strictEqual(stopVerdict(cfg, { ...bigCtx, handoffDone: true }, {}), null, 'only once per session');
   assert.strictEqual(stopVerdict(cfg, { ...freshState(), ctx: 100000 }, {}), null, 'quiet in a cheap session');

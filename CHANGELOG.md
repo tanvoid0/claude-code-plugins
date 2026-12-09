@@ -76,6 +76,25 @@ behind the rules file have changed, and is silent otherwise.
 
 ## governor
 
+### 0.9.0
+
+**A handoff answers six things, and keeps its dead ends.** The goal, where
+things stand, the files involved, what changed, what failed and why, and the
+next step, each under its own heading. `What failed — DO NOT REPEAT` lists each
+approach that did not work, the reason, and what to do instead.
+
+Rewriting a handoff used to drop all of it. Now `What failed` is carried over
+from the old one, and an entry goes only when its reason no longer holds.
+`/governor:continue` tries nothing on that list again; if one looks like the
+only way forward, it asks you. A hook checks each write to the handoff: one
+that loses a section or an old `What failed` entry is sent back once, naming
+what is missing, and goes through if written again unchanged.
+
+`handoff.js check` counts the `DO NOT REPEAT` entries and names any of the six
+sections that is missing. A handoff with the older headings (`State`,
+`Decisions already made`, `Gotchas`) still reads as complete. The handoff asked
+for at `Stop` and the compaction summary use the same six.
+
 ### 0.8.1
 
 **A branch name no longer makes a handoff stale.** The check read `feat/x` in the

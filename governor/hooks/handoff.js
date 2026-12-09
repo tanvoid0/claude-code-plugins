@@ -61,8 +61,29 @@ function stamp(cwd, now = new Date()) {
 
 // What the handoff says about itself. Tolerant: a hand-written or older
 // handoff without a stamp still gets a check, just a weaker one.
+// The six things a handoff answers, by the heading each lives under. The older
+// headings still count, so a handoff written before them is not called incomplete.
+const SECTIONS = [
+  ['goal', /Goal/],
+  ['where things stand', /(?:Where things stand|State)/],
+  ['files involved', /Files/],
+  ['what changed', /(?:What changed|Decisions)/],
+  ['what failed', /(?:What failed|Gotchas)/],
+  ['next', /Next/],
+];
+
+// The body under a `## <heading>`, or null when there is no such heading.
+function section(text, heading) {
+  const m = text.match(new RegExp(`^##\\s*${heading.source}[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'mi'));
+  return m ? m[1] : null;
+}
+
+function bullets(body) {
+  return body ? (body.match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length : 0;
+}
+
 function parse(text) {
-  const out = { goal: '', written: null, branch: null, head: null, paths: [], questions: 0 };
+  const out = { goal: '', written: null, branch: null, head: null, paths: [], questions: 0, failed: 0, missing: [] };
   const title = text.match(/^#\s*Handoff\s*[—–-]\s*(.+)$/m) || text.match(/^#\s*(.+)$/m);
   if (title) out.goal = title[1].trim();
 
@@ -85,8 +106,11 @@ function parse(text) {
     out.paths.push(p);
   }
 
-  const q = text.match(/^##\s*Questions[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
-  if (q) out.questions = (q[1].match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length;
+  out.questions = bullets(section(text, /Questions/));
+  out.failed = bullets(section(text, SECTIONS[4][1]));
+  // The title line already states the goal, so a `## Goal` is not required on top of it.
+  out.missing = SECTIONS.filter(([name, re]) => section(text, re) === null && !(name === 'goal' && out.goal))
+    .map(([name]) => name);
   return out;
 }
 
@@ -157,6 +181,8 @@ function check(cwd, now = Date.now()) {
   if (touched.length) moved.push('named in the handoff and changed since:', ...list(touched));
   if (dirty.length) notes.push(`${dirty.length} uncommitted file(s) in the working tree`);
   if (h.questions) notes.push(`${h.questions} open question(s) for the user in the handoff`);
+  if (h.failed) notes.push(`${h.failed} failed approach(es) marked DO NOT REPEAT: read them before the first step`);
+  if (h.missing.length) notes.push(`no section for: ${h.missing.join(', ')}`);
 
   const verdict = stale.length ? 'STALE' : moved.length ? 'MOVED' : 'FRESH';
   const report = [
@@ -196,8 +222,9 @@ function session(ev) {
 // same things a handoff keeps, because a summary is a handoff the model writes
 // to itself, and the reasoning is what it loses first.
 const PRECOMPACT = 'Keep in the summary, with paths and names rather than descriptions: ' +
-  'the goal; each decision made and its reason; what was tried and ruled out; the files ' +
-  'being changed and what is left in each; the next steps, each with the command or ' +
+  'the goal; where things stand; the files being changed and what is left in each; ' +
+  'what changed, each decision with its reason; what failed and why, marked DO NOT ' +
+  'REPEAT; the next steps, each with the command or ' +
   'observation that shows it is done; and any question still waiting on the user. ' +
   'Drop tool output that has already been acted on.';
 
@@ -238,6 +265,22 @@ function selftest() {
     let c = check(tmp);
     assert.strictEqual(c.verdict, 'FRESH', c.report);
     assert.ok(/2 open question/.test(c.report), 'reports open questions');
+
+    // The six sections: the title is the goal, the rest are looked for by heading.
+    assert.deepStrictEqual(p.missing, ['where things stand', 'what changed', 'what failed'], 'missing: ' + p.missing);
+    assert.ok(/no section for: where things stand, what changed, what failed/.test(c.report), c.report);
+    assert.ok(!/DO NOT REPEAT/.test(c.report), 'nothing failed, nothing said');
+    const full = parse('# Handoff — x\n\n## Goal\ng\n\n## Where things stand\ns\n\n## Files involved\n- `src/a.js`\n\n' +
+      '## What changed\n- c — because r\n\n## What failed — DO NOT REPEAT\n- a — failed because b. Instead: c\n- d — failed because e\n\n## Next\n1. n\n   - Check: k\n');
+    assert.deepStrictEqual(full.missing, [], 'all six present: ' + full.missing);
+    assert.strictEqual(full.failed, 2, 'counts failed approaches, not the next steps after them');
+    assert.strictEqual(parse('# Handoff — x\n\n## What failed — DO NOT REPEAT\nNothing failed.\n').failed, 0, 'a plain line is not an entry');
+    const older = parse('# Handoff — x\n\n## State\ns\n\n## Files that matter\n- f\n\n## Decisions already made\n- d\n\n## Gotchas\n- g\n\n## Next\n1. n\n');
+    assert.deepStrictEqual(older.missing, [], 'the older headings still count');
+    assert.strictEqual(older.failed, 1, 'an older gotcha is a failed approach');
+    write('.claude/handoff.md', doc + '\n## What failed — DO NOT REPEAT\n- mocked the clock — failed because the parser reads Date.now directly\n');
+    assert.ok(/1 failed approach\(es\) marked DO NOT REPEAT/.test(check(tmp).report), check(tmp).report);
+    write('.claude/handoff.md', doc);
     assert.ok(/ship the parser/.test(session({ cwd: tmp })), 'session start names the goal');
 
     write('src/c.js', 'c');

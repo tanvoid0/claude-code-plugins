@@ -49,9 +49,15 @@ on a position that no longer exists is the most expensive kind.
    A step whose check cannot pass as written is a finding — say why rather than
    forcing it.
 
+   `What failed — DO NOT REPEAT` binds the whole session: do not try any
+   approach listed there again, in a step or as a workaround. If one looks like
+   the only way forward, or its stated reason no longer holds, that is a
+   question for the user, not a retry.
+
 6. **Close out.**
    - Everything done and checked → delete `.claude/handoff.md`, so the next
      session does not resume finished work, and report what was done with each
      check result.
    - Work left → rewrite the handoff with `/governor:handoff` to describe the
-     new position. Never leave the old one describing a state that has passed.
+     new position, carrying its `What failed` entries over and adding this
+     session's. Never leave the old one describing a state that has passed.

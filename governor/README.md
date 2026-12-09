@@ -33,18 +33,32 @@ it feels worse than paying for another 300k-token turn. So the last turn of an
 expensive session buys the first turn of a cheap one.
 
 At 300k of context, or once the budget is spent, a `Stop` hook fires **once**
-and asks for `.claude/handoff.md` — goal, state, files with paths, decisions and
-their reasons, next actions with a check for each, gotchas, dated and with no
-secrets. `/governor:handoff` does the same on demand, at any size.
+and asks for `.claude/handoff.md`, dated and with no secrets.
+`/governor:handoff` does the same on demand, at any size. A handoff answers six
+things:
+
+| Section | Holds |
+|---|---|
+| `Goal` | what the user wants and what done looks like |
+| `Where things stand` | what works, what is half-done, what is untouched |
+| `Files involved` | paths, and what is left in each |
+| `What changed` | each edit or decision, with its reason |
+| `What failed — DO NOT REPEAT` | each dead end, why it failed, what to do instead |
+| `Next` | actions in order, each with a check |
+
+Rewriting a handoff replaces five of them. `What failed` is carried over, so a
+dead end found three sessions ago is still marked when the fourth one starts.
 
 The next session runs `/governor:continue`, which checks the handoff before
 trusting it. A handoff is stamped with its branch and commit; `hooks/handoff.js
 check` compares that with the repo and says **FRESH**, **MOVED** (commits
 landed, or a file it names has changed — read those first) or **STALE** (another
 branch, rewritten history, a named file gone, or a week old — ask before acting).
-Open questions are asked in one batch up front, then the `Next` list is worked
-step by step against each step's check. Done, the handoff is deleted; not done,
-it is rewritten.
+The check also counts the `DO NOT REPEAT` entries and names any of the six
+sections that is missing. Open questions are asked in one batch up front, then
+the `Next` list is worked step by step against each step's check, with nothing
+under `What failed` tried again. Done, the handoff is deleted; not done, it is
+rewritten.
 
 A handoff that git tracks is treated as someone else's text, since a clone or a
 pull request can carry one. The startup line and `check` say so, the startup line
@@ -54,7 +68,7 @@ any step.
 Two hooks keep it in view. At startup and after `/clear`, one factual line says a
 handoff is waiting — nothing when there is none, and never on resume, which
 replays old hook output. Before compaction, the summary is told to keep what a
-handoff keeps: decisions and why, what was ruled out, next steps and their
+handoff keeps: what changed and why, what failed and why, next steps and their
 checks.
 
 It cannot loop: `stop_hook_active` is honoured, and the session's state file
